@@ -10,5 +10,9 @@
   "COOKIES_FILE": "cookies.txt",
   "TG_LIMIT_MB": 49.5,
   "DOWNLOAD_TIMEOUT_SEC": 900,
-  "PROGRESS_EDIT_INTERVAL_SEC": 2.5
+  "PROGRESS_EDIT_INTERVAL_SEC": 2.5,
+  "USE_ARIA2": true,
+  "SPONSORBLOCK": false,
+  "TTS_VOICE": "vi-VN-HoaiMyNeural",
+  "RCLONE_REMOTE": ""
 }

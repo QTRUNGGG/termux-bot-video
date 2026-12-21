@@ -1,16 +1,28 @@
-# Bot Tải Video Telegram cho Termux (v3)
+# Siêu Bot Media & Termux Studio (v4)
 
-Bot Telegram tải Video / Audio / Playlist / Ảnh (Slideshow) + Tìm nhạc / Cắt clip / GIF / Phụ đề tối ưu cho Termux trên Android.
+Biến chiếc điện thoại chạy **Termux** thành một **Trạm Tải Đa Luồng + Phòng Thu Audio/Video + OCR Tiếng Việt + QR + Giọng Đọc AI + Điều Khiển Máy Từ Xa** ngay trên Telegram!
 
-## Tính năng nổi bật
-- **Menu lệnh `/` tự động trên Telegram**: Gõ `/` hoặc bấm nút **Menu** là hiện đủ 24 lệnh bấm chọn ngay.
-- **Tìm & tải không cần copy link**: `/tim <từ khóa>` (Top 5 YouTube kèm nút chọn) và `/nhac <tên bài>` (tải thẳng MP3).
-- **Cắt clip, tạo GIF, tải phụ đề**: `/cat 0:15 0:45 <link>`, `/gif [0:10 0:18] <link>`, `/sub <link>` (xuất cả `.srt` lẫn `.txt` sạch), `/info <link>` (xem dung lượng trước khi tải).
-- **Quản lý file & lịch sử**: `/files` (xem, gửi lại hoặc xóa file đã lưu trong `/sdcard/Download/BotVideo`), `/history` (10 lượt tải gần nhất + tải lại nhanh).
-- **Bảo mật & quản trị ngay trên chat**: `/lock` / `/unlock` (khóa bot chỉ mình bạn dùng, tự lưu `~/bot_video_config.json`), `/status`, `/update`, `/clean`, `/cancel`, gửi trực tiếp `cookies.txt`.
-- **Chạy mượt trên Termux**: Hàng đợi tải chống tràn RAM, thanh tiến độ `%` realtime, dọn sạch 100% file rác theo từng job, và tự fallback `.m4a`/`.mp4` nếu máy chưa cài `ffmpeg`.
+## 🧰 Bộ Công Cụ Được Tích Hợp Trong v4
+1. **`aria2c` 16 luồng (`/turbo`, `/aria`, `/arialuu`)**: Tăng tốc kéo video nặng cho `yt-dlp` gấp 3–5 lần và tải mọi loại link file trực tiếp (`.apk`, `.zip`, `.pdf`...) hoặc Magnet.
+2. **Giải mã & Tải nhạc Spotify (`/spotify` hoặc dán thẳng link `open.spotify.com/track/...`)**: Tự lấy tên bài + ca sĩ + ảnh bìa Album HD gốc qua oEmbed/OpenGraph (không cần API key), tải MP3 chất lượng cao và nhúng thẳng bìa gốc Spotify + ID3 tag.
+3. **SponsorBlock & Ảnh bìa HD (`/sponsor`, `/thumb`)**: Tự cắt bỏ đoạn quảng cáo / tài trợ trong video YouTube, tự nhúng ảnh bìa vào MP3, hoặc tách riêng thumbnail Full HD.
+4. **Phòng Thu Audio FX & Biến Đổi File Ngay Trong Chat (`ffmpeg` Studio)**:
+   - Gửi thẳng video / voice / ảnh vào bot (hoặc Reply kèm lệnh) là bung menu xử lý ngay!
+   - Hiệu ứng nhạc: `/bass` (Bass Boost), `/slowed` (Slowed + Reverb), `/nightcore`, `/fx8d` (`/8d` xoay vòm tai nghe), `/nhacchuong` (30s Fade-in/out).
+   - Xử lý file chat: `/tomp3` (tách MP3 từ video/voice), `/nen` (nén gọn video gửi Zalo), `/togif` (biến video thành GIF).
+5. **Tesseract OCR Tiếng Việt + QR Studio + Đọc Văn Bản TTS**:
+   - `/ocr`: Bóc chữ Tiếng Việt + Tiếng Anh từ ảnh chụp tài liệu/slide (tự động tải `vie.traineddata`).
+   - `/qr <nội dung>` & `/quetqr`: Tạo ảnh mã QR nét (`segno`) và quét giải mã QR/Barcode từ ảnh (`zbarimg`).
+   - `/tts <văn bản>` & `/voice`: Đọc chữ thành file `.mp3` giọng Nữ **Hoài My** / Nam **Nam Minh** (`edge-tts` Neural + tự fallback `gTTS`).
+6. **Hẹn giờ tải đêm (`/hen`, `/henmp3`, `/lichhen`) & Rclone Cloud (`/setcloud`)**:
+   - Hẹn giờ kéo video tự động (`/hen 02:00 <link>` hoặc `/hen 30m <link>`).
+   - Tự đẩy file > 50MB lên Google Drive / OneDrive cá nhân nếu cấu hình `rclone`.
+7. **Trạm Giám Sát & Điều Khiển Điện Thoại Từ Xa (`Termux:API`)**:
+   - `/phone`: Xem Pin + Nhiệt độ, RAM, Bộ nhớ, Wi-Fi/IP nội bộ, Uptime hệ thống & trạng thái toàn bộ tool.
+   - `/clip` & `/setclip`: Đồng bộ Clipboard hai chiều giữa Telegram và điện thoại.
+   - `/speak`, `/torch on|off`, `/findphone`: Phát giọng nói ra loa điện thoại, bật đèn Flash, rung 3 nhịp tìm máy để quên trong phòng.
 
-## Cài đặt / Nâng cấp nhanh trên Termux (1 lệnh)
+## 🚀 Cài Đặt / Nâng Cấp Lên v4 Trên Termux (1 Lệnh Duy Nhất)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/QTRUNGGG/termux-bot-video/main/install_termux.sh | bash

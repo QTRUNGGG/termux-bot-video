@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+import tools_mod
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT_DIR, "bot_video_config.json")
@@ -45,6 +46,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "TG_LIMIT_MB": 49.5,
     "DOWNLOAD_TIMEOUT_SEC": 900,
     "PROGRESS_EDIT_INTERVAL_SEC": 2.5,
+    "USE_ARIA2": True,
+    "SPONSORBLOCK": False,
+    "TTS_VOICE": "vi-VN-HoaiMyNeural",
+    "RCLONE_REMOTE": "",
 }
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
@@ -52,28 +57,56 @@ PLAYLIST_HINTS = ("list=", "/playlist", "/sets/", "/album/")
 PHOTO_HINTS = ("/photo/", "/p/", "/status/", "instagram.com/p/", "x.com/", "twitter.com/")
 
 BOT_COMMANDS: List[Dict[str, str]] = [
-    {"command": "start", "description": "Hướng dẫn & danh sách lệnh"},
+    {"command": "start", "description": "Hướng dẫn & toàn bộ menu lệnh v4"},
     {"command": "tai", "description": "Tải nhanh Video tốt nhất"},
-    {"command": "720", "description": "Tải nhanh Video 720p"},
-    {"command": "480", "description": "Tải nhanh Video 480p"},
-    {"command": "mp3", "description": "Tải nhanh Audio MP3"},
+    {"command": "v720", "description": "Tải nhanh Video 720p (/720)"},
+    {"command": "v480", "description": "Tải nhanh Video 480p (/480)"},
+    {"command": "mp3", "description": "Tải nhanh Audio MP3 (nhúng ảnh bìa)"},
+    {"command": "spotify", "description": "Tải nhạc MP3 + bìa từ link Spotify"},
     {"command": "luu", "description": "Lưu thẳng vào /sdcard/Download/BotVideo"},
-    {"command": "anh", "description": "Tải ảnh / TikTok slideshow"},
-    {"command": "tim", "description": "Tìm & chọn video YouTube theo từ khóa"},
-    {"command": "nhac", "description": "Tìm & tải nhanh nhạc MP3 theo tên bài"},
+    {"command": "anh", "description": "Tải album ảnh / TikTok slideshow"},
+    {"command": "thumb", "description": "Lấy ảnh bìa gốc HD của video"},
+    {"command": "aria", "description": "Kéo file bất kỳ / magnet 16 luồng (aria2c)"},
+    {"command": "arialuu", "description": "Kéo file 16 luồng lưu thẳng vào máy"},
+    {"command": "tim", "description": "Tìm & chọn Top 5 video YouTube"},
+    {"command": "nhac", "description": "Tìm & tải thẳng MP3 theo tên bài"},
     {"command": "cat", "description": "Cắt đoạn video (/cat 0:15 0:45 link)"},
-    {"command": "gif", "description": "Đổi video / đoạn video sang GIF"},
+    {"command": "gif", "description": "Tạo GIF từ link (/gif [0:10 0:18] link)"},
     {"command": "info", "description": "Xem thông tin & dung lượng trước khi tải"},
-    {"command": "sub", "description": "Tải phụ đề (.srt và .txt)"},
+    {"command": "sub", "description": "Tải phụ đề (.srt và .txt sạch)"},
     {"command": "pl", "description": "Tải Playlist (Video)"},
     {"command": "plmp3", "description": "Tải Playlist (MP3)"},
-    {"command": "files", "description": "Xem & quản lý file đã lưu trong máy"},
+    {"command": "bass", "description": "Hiệu ứng Bass Boost (link hoặc reply)"},
+    {"command": "slowed", "description": "Hiệu ứng Slowed + Reverb chill"},
+    {"command": "nightcore", "description": "Hiệu ứng Nightcore sôi động"},
+    {"command": "fx8d", "description": "Hiệu ứng âm thanh xoay 8D (/8d)"},
+    {"command": "nhacchuong", "description": "Cắt nhạc chuông 30s có Fade mượt"},
+    {"command": "tomp3", "description": "Reply video/voice trong chat -> tách MP3"},
+    {"command": "nen", "description": "Reply video trong chat -> nén nhẹ gửi Zalo"},
+    {"command": "togif", "description": "Reply video trong chat -> biến thành GIF"},
+    {"command": "ocr", "description": "Reply ảnh -> bóc chữ Tiếng Việt (Tesseract)"},
+    {"command": "qr", "description": "Tạo ảnh mã QR nét (/qr nội dung)"},
+    {"command": "quetqr", "description": "Reply ảnh -> quét giải mã QR / Barcode"},
+    {"command": "tts", "description": "Đọc chữ thành giọng nói MP3 (/tts câu)"},
+    {"command": "voice", "description": "Đổi giọng đọc Nữ Hoài My / Nam Nam Minh"},
+    {"command": "hen", "description": "Hẹn giờ tải (/hen 02:00 link hoặc 30m)"},
+    {"command": "lichhen", "description": "Xem & hủy các lịch hẹn tải"},
+    {"command": "phone", "description": "Trạm giám sát Pin, RAM, IP & đồ chơi v4"},
+    {"command": "clip", "description": "Đọc Clipboard trên điện thoại (Admin)"},
+    {"command": "setclip", "description": "Chép chữ vào Clipboard điện thoại"},
+    {"command": "speak", "description": "Phát giọng nói ra loa điện thoại"},
+    {"command": "torch", "description": "Bật/tắt đèn Flash (/torch on|off)"},
+    {"command": "findphone", "description": "Rung + kêu tìm điện thoại trong phòng"},
+    {"command": "turbo", "description": "Bật/tắt aria2c tăng tốc tải 16 luồng"},
+    {"command": "sponsor", "description": "Bật/tắt SponsorBlock cắt quảng cáo YT"},
+    {"command": "setcloud", "description": "Gán Rclone Cloud (/setcloud gdrive:Bot)"},
+    {"command": "files", "description": "Quản lý file đã lưu trong máy"},
     {"command": "history", "description": "Xem 10 lượt tải gần nhất"},
     {"command": "lock", "description": "Khóa bot chỉ mình bạn dùng"},
     {"command": "unlock", "description": "Mở khóa bot cho mọi người"},
     {"command": "cancel", "description": "Hủy toàn bộ tác vụ đang tải"},
-    {"command": "status", "description": "Xem trạng thái bot, pin, dung lượng"},
-    {"command": "update", "description": "Cập nhật yt-dlp & gallery-dl"},
+    {"command": "status", "description": "Xem nhanh trạng thái bot"},
+    {"command": "update", "description": "Cập nhật toàn bộ thư viện tải"},
     {"command": "clean", "description": "Dọn sạch file tạm"},
     {"command": "myid", "description": "Lấy Chat ID của bạn"},
 ]
@@ -122,6 +155,10 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
     cfg["TG_LIMIT_MB"] = float(cfg.get("TG_LIMIT_MB") or 49.5)
     cfg["DOWNLOAD_TIMEOUT_SEC"] = max(60, int(cfg.get("DOWNLOAD_TIMEOUT_SEC") or 900))
     cfg["PROGRESS_EDIT_INTERVAL_SEC"] = max(1.0, float(cfg.get("PROGRESS_EDIT_INTERVAL_SEC") or 2.5))
+    cfg["USE_ARIA2"] = bool(cfg.get("USE_ARIA2", True))
+    cfg["SPONSORBLOCK"] = bool(cfg.get("SPONSORBLOCK", False))
+    cfg["TTS_VOICE"] = str(cfg.get("TTS_VOICE") or "vi-VN-HoaiMyNeural").strip()
+    cfg["RCLONE_REMOTE"] = str(cfg.get("RCLONE_REMOTE") or "").strip()
 
     tmp_dir = str(cfg.get("TMP_DIR") or "tmp_bot_video")
     if not os.path.isabs(tmp_dir):
@@ -138,7 +175,7 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
 
 
 def save_config_access(cfg: Dict[str, Any]) -> None:
-    """Lưu lại ALLOWED_IDS & ADMIN_IDS vào bot_video_config.json giữ nguyên các trường khác."""
+    """Lưu lại quyền truy cập & các tùy chọn bật/tắt v4 vào bot_video_config.json."""
     config_path = cfg.get("_CONFIG_PATH") or CONFIG_PATH
     raw = dict(DEFAULT_CONFIG)
     if os.path.exists(config_path):
@@ -153,6 +190,9 @@ def save_config_access(cfg: Dict[str, Any]) -> None:
         raw["TELE_TOKEN"] = cfg["TELE_TOKEN"]
     raw["ALLOWED_IDS"] = sorted(cfg["ALLOWED_IDS"])
     raw["ADMIN_IDS"] = sorted(cfg["ADMIN_IDS"])
+    for key in ("USE_ARIA2", "SPONSORBLOCK", "TTS_VOICE", "RCLONE_REMOTE"):
+        if key in cfg:
+            raw[key] = cfg[key]
     _safe_write_json(config_path, raw, mode=0o600)
 
 
@@ -299,9 +339,9 @@ def build_progress_bar(percent: float, width: int = 12) -> str:
 
 
 def parse_progress_line(line: str) -> Optional[Tuple[float, str, str, str]]:
-    """Parse dòng tiến độ từ yt-dlp --progress-template."""
+    """Parse dòng tiến độ từ yt-dlp --progress-template hoặc aria2c."""
     if not line.startswith("PROG|"):
-        return None
+        return tools_mod.parse_aria2_progress(line)
     parts = line.split("|")
     if len(parts) < 5:
         return None
@@ -837,6 +877,18 @@ MODE_LABELS = {
     "clip": "✂️ Cắt đoạn video",
     "gif": "🎞 Tạo ảnh động GIF",
     "sub": "📝 Tải phụ đề",
+    "thumb": "🖼 Ảnh bìa gốc HD",
+    "spotify": "🟢 Nhạc Spotify (MP3 + Ảnh bìa)",
+    "aria": "🚀 Kéo file 16 luồng (aria2c)",
+    "aria_save": "🚀 Kéo file 16 luồng → Lưu máy",
+    "fx_bass": "🔊 Audio FX: Bass Boost",
+    "fx_slowed": "🌙 Audio FX: Slowed + Reverb",
+    "fx_nightcore": "⚡ Audio FX: Nightcore",
+    "fx_8d": "🎧 Audio FX: Vòm xoay 8D",
+    "fx_ringtone": "🔔 Nhạc chuông 30s (Fade)",
+    "tg_tomp3": "🎵 Tách nhạc MP3 từ file chat",
+    "tg_compress": "📉 Nén nhẹ video trong chat",
+    "tg_togif": "🎞 Đổi video trong chat sang GIF",
 }
 
 
@@ -1028,6 +1080,16 @@ class DownloadManager:
                     self._run_gif_job(job)
                 elif job.mode == "sub":
                     self._run_sub_job(job)
+                elif job.mode == "thumb":
+                    self._run_thumb_job(job)
+                elif job.mode == "spotify":
+                    self._run_spotify_job(job)
+                elif job.mode in ("aria", "aria_save"):
+                    self._run_aria2_job(job)
+                elif job.mode.startswith("fx_"):
+                    self._run_audio_fx_job(job)
+                elif job.mode.startswith("tg_"):
+                    self._run_tg_media_job(job)
                 else:
                     self._run_single_media_job(job)
             except Exception as e:
@@ -1158,13 +1220,25 @@ class DownloadManager:
             self.tg.send_text(job.chat_id, f"❌ Gửi Telegram lỗi: {err}")
             return False
 
-        # File > TG_LIMIT_MB -> Up host tạm (và nếu lỗi thì cứu vào /sdcard/Download)
-        self.tg.edit_text(
-            job.chat_id, job.msg_id,
-            f"☁️ File nặng {size_mb:.1f} MB (>50 MB), đang tải lên host tạm...",
-            reply_markup={"inline_keyboard": []},
-        )
-        link, nguon = upload_temp_host(file_path)
+        # File > TG_LIMIT_MB -> Ưu tiên Rclone Cloud cá nhân (nếu có), sau đó tới host tạm
+        link, nguon = None, None
+        rclone_dest = self.cfg.get("RCLONE_REMOTE", "").strip()
+        if rclone_dest and tools_mod.has_rclone():
+            self.tg.edit_text(
+                job.chat_id, job.msg_id,
+                f"☁️ File nặng {size_mb:.1f} MB (>50 MB), đang đẩy lên Rclone Cloud ({rclone_dest})...",
+                reply_markup={"inline_keyboard": []},
+            )
+            link, nguon = tools_mod.upload_rclone_cloud(file_path, rclone_dest)
+
+        if not link:
+            self.tg.edit_text(
+                job.chat_id, job.msg_id,
+                f"☁️ File nặng {size_mb:.1f} MB (>50 MB), đang tải lên host tạm...",
+                reply_markup={"inline_keyboard": []},
+            )
+            link, nguon = upload_temp_host(file_path)
+
         if link:
             self.tg.send_text(
                 job.chat_id,
@@ -1241,10 +1315,10 @@ class DownloadManager:
                     last_edit = now
                 continue
 
-            if line.startswith("[Merger]") or line.startswith("[ExtractAudio]"):
+            if line.startswith(("[Merger]", "[ExtractAudio]", "[SponsorBlock]", "[EmbedThumbnail]")):
                 self.tg.edit_text(
                     job.chat_id, job.msg_id,
-                    f"{header}\n⚙️ Đang xử lý / ghép file bằng ffmpeg...",
+                    f"{header}\n⚙️ Đang hậu kỳ bằng ffmpeg...",
                     reply_markup=self._cancel_markup(job.job_id),
                 )
             output_lines.append(line)
@@ -1259,8 +1333,19 @@ class DownloadManager:
         job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
         os.makedirs(job_dir, exist_ok=True)
         label = MODE_LABELS.get(job.mode, job.mode)
-        is_audio, fmt_args = build_ytdlp_format(job.mode)
+        ff_ok = has_working_ffmpeg()
+        is_audio, fmt_args = build_ytdlp_format(job.mode, has_ffmpeg=ff_ok)
         save_only = job.mode in ("save_best", "save_mp3")
+
+        extra_post: List[str] = []
+        if ff_ok:
+            if is_audio:
+                extra_post.extend(["--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"])
+            if self.cfg.get("SPONSORBLOCK"):
+                extra_post.extend(["--sponsorblock-remove", "sponsor,selfpromo"])
+
+        aria_args = tools_mod.build_aria2_ytdlp_args(self.cfg)
+        turbo_tag = " ⚡16x" if aria_args else ""
 
         try:
             out_tpl = os.path.join(job_dir, "%(id)s.%(ext)s")
@@ -1276,6 +1361,8 @@ class DownloadManager:
                 "--print", "after_move:FILE|%(filepath)s",
                 *self._cookies_args(),
                 *self._ffmpeg_args(),
+                *aria_args,
+                *extra_post,
                 *fmt_args,
                 "-o", out_tpl,
                 job.url,
@@ -1283,10 +1370,10 @@ class DownloadManager:
 
             self.tg.edit_text(
                 job.chat_id, job.msg_id,
-                f"⏳ Đang tải • {label}...",
+                f"⏳ Đang tải • {label}{turbo_tag}...",
                 reply_markup=self._cancel_markup(job.job_id),
             )
-            rc, filepaths, logs = self._run_ytdlp_with_progress(job, cmd, f"⏳ {label}")
+            rc, filepaths, logs = self._run_ytdlp_with_progress(job, cmd, f"⏳ {label}{turbo_tag}")
 
             if job.cancelled or rc == -1:
                 return
@@ -1769,10 +1856,504 @@ class DownloadManager:
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
 
+    def _run_thumb_job(self, job: DownloadJob) -> None:
+        """Tách ảnh bìa gốc độ phân giải cao nhất của video."""
+        job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
+        os.makedirs(job_dir, exist_ok=True)
+        try:
+            self.tg.edit_text(
+                job.chat_id, job.msg_id,
+                "🖼 Đang trích xuất ảnh bìa gốc HD...",
+                reply_markup=self._cancel_markup(job.job_id),
+            )
+            out_tpl = os.path.join(job_dir, "cover.%(ext)s")
+            cmd = [
+                "yt-dlp", "--no-playlist", "--skip-download", "--no-warnings",
+                "--write-thumbnail", "--write-info-json",
+                *self._cookies_args(),
+                *self._ffmpeg_args(),
+                "-o", out_tpl,
+                job.url,
+            ]
+            if has_working_ffmpeg():
+                cmd.extend(["--convert-thumbnails", "jpg"])
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            job.set_proc(proc)
+            proc.communicate(timeout=60)
+            if job.cancelled:
+                return
+
+            imgs = [
+                os.path.join(job_dir, f) for f in os.listdir(job_dir)
+                if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+            ]
+            if not imgs:
+                self.tg.edit_text(job.chat_id, job.msg_id, "❌ Không tìm thấy ảnh bìa từ link này.", reply_markup={"inline_keyboard": []})
+                return
+
+            img_path = imgs[0]
+            if img_path.lower().endswith(".webp") and has_working_ffmpeg():
+                jpg_out = os.path.join(job_dir, "cover_hd.jpg")
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", img_path, "-q:v", "2", jpg_out], capture_output=True, timeout=20)
+                if os.path.exists(jpg_out):
+                    img_path = jpg_out
+
+            meta = read_ytdlp_metadata(job_dir, img_path)
+            title = str(meta.get("title") or "").strip()
+            cap = f"🖼 Ảnh bìa gốc: {title[:200]}" if title else "🖼 Ảnh bìa gốc HD"
+            self.tg.send_action(job.chat_id, "upload_photo")
+            ok, err = self.tg.send_photo_group(job.chat_id, [img_path], caption=cap)
+            if ok:
+                if self.history:
+                    self.history.add(job.chat_id, "thumb", job.url, title=title or "Thumbnail HD", size_mb=0.0)
+                self.tg.delete_message(job.chat_id, job.msg_id)
+            else:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi ảnh bìa lỗi: {err}", reply_markup={"inline_keyboard": []})
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _run_spotify_job(self, job: DownloadJob) -> None:
+        """Giải mã link Spotify -> tìm bản nhạc chuẩn trên YouTube -> nhúng ảnh bìa gốc Spotify & ID3 tag."""
+        job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
+        os.makedirs(job_dir, exist_ok=True)
+        try:
+            self.tg.edit_text(
+                job.chat_id, job.msg_id,
+                "🟢 Đang đọc thông tin bài hát từ Spotify...",
+                reply_markup=self._cancel_markup(job.job_id),
+            )
+            sp = tools_mod.resolve_spotify_track(job.url)
+            if not sp:
+                self.tg.edit_text(
+                    job.chat_id, job.msg_id,
+                    "❌ Không đọc được thông tin bài hát từ link Spotify này (chỉ hỗ trợ link Track bài lẻ).",
+                    reply_markup={"inline_keyboard": []},
+                )
+                return
+
+            title = sp["title"]
+            artist = sp["artist"]
+            display = f"{title} - {artist}" if artist else title
+            ff_ok = has_working_ffmpeg()
+            _, fmt_args = build_ytdlp_format("mp3", has_ffmpeg=ff_ok)
+            out_tpl = os.path.join(job_dir, "sp_raw.%(ext)s")
+            cmd = [
+                "yt-dlp", "--no-playlist", "--newline", "--no-warnings",
+                "--write-info-json",
+                "--progress-template",
+                "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
+                "--print", "after_move:FILE|%(filepath)s",
+                *self._cookies_args(),
+                *self._ffmpeg_args(),
+                *fmt_args,
+                "-o", out_tpl,
+                f"ytsearch1:{sp['query']}",
+            ]
+            rc, filepaths, logs = self._run_ytdlp_with_progress(job, cmd, f"🟢 Spotify: {display[:45]}")
+            if job.cancelled or rc == -1:
+                return
+            if rc != 0:
+                err_lines = [l for l in logs if "ERROR:" in l] or logs[-2:]
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Tải nhạc Spotify lỗi:\n{chr(10).join(err_lines)[-350:]}", reply_markup={"inline_keyboard": []})
+                return
+
+            audio_fp = filepaths[-1] if filepaths else None
+            if not audio_fp or not os.path.exists(audio_fp):
+                cands = [os.path.join(job_dir, f) for f in os.listdir(job_dir) if f.lower().endswith((".mp3", ".m4a", ".opus"))]
+                audio_fp = cands[0] if cands else None
+            if not audio_fp or not os.path.exists(audio_fp):
+                self.tg.edit_text(job.chat_id, job.msg_id, "❌ Không tìm thấy file nhạc sau khi tải.", reply_markup={"inline_keyboard": []})
+                return
+
+            # Tải ảnh bìa gốc HD từ Spotify và nhúng thẳng vào MP3
+            cover_jpg: Optional[str] = None
+            if sp.get("cover_url"):
+                try:
+                    cr = requests.get(sp["cover_url"], timeout=20)
+                    if cr.ok and cr.content:
+                        raw_cov = os.path.join(job_dir, "spotify_cover.jpg")
+                        with open(raw_cov, "wb") as f:
+                            f.write(cr.content)
+                        cover_jpg = raw_cov
+                except Exception:
+                    pass
+
+            final_fp = audio_fp
+            if ff_ok and audio_fp.lower().endswith(".mp3"):
+                tagged_fp = os.path.join(job_dir, f"{sanitize_filename(display)}.mp3")
+                ff_cmd = ["ffmpeg", "-y", "-v", "error", "-i", audio_fp]
+                if cover_jpg and os.path.exists(cover_jpg):
+                    ff_cmd.extend([
+                        "-i", cover_jpg,
+                        "-map", "0:a", "-map", "1:0",
+                        "-c", "copy", "-id3v2_version", "3",
+                        "-metadata:s:v", "title=Album cover",
+                        "-metadata:s:v", "comment=Cover (front)",
+                    ])
+                else:
+                    ff_cmd.extend(["-c", "copy", "-id3v2_version", "3"])
+                ff_cmd.extend(["-metadata", f"title={title}"])
+                if artist:
+                    ff_cmd.extend(["-metadata", f"artist={artist}"])
+                ff_cmd.append(tagged_fp)
+                subprocess.run(ff_cmd, capture_output=True, timeout=45)
+                if os.path.exists(tagged_fp) and os.path.getsize(tagged_fp) > 0:
+                    final_fp = tagged_fp
+
+            thumb = prepare_thumbnail(job_dir, final_fp)
+            meta = read_ytdlp_metadata(job_dir, audio_fp)
+            dur = meta.get("duration") or probe_media_info(final_fp).get("duration")
+            dur_int = int(round(float(dur))) if dur else None
+            size_mb = os.path.getsize(final_fp) / (1024 * 1024)
+            cap = f"🟢 {title}\n👤 {artist or 'Spotify'} • {format_duration(dur_int)} • {size_mb:.1f} MB"
+
+            self.tg.edit_text(job.chat_id, job.msg_id, f"📤 Đang gửi nhạc Spotify ({size_mb:.1f} MB)...", reply_markup={"inline_keyboard": []})
+            self.tg.send_action(job.chat_id, "upload_audio")
+            ok, err = self.tg.send_audio(
+                job.chat_id, final_fp, caption=cap,
+                title=title, performer=artist or "Spotify",
+                duration=dur_int, thumb_path=thumb,
+            )
+            if ok:
+                if self.history:
+                    self.history.add(job.chat_id, "spotify", job.url, title=display, size_mb=size_mb)
+                self.tg.delete_message(job.chat_id, job.msg_id)
+            else:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi nhạc lỗi: {err}", reply_markup={"inline_keyboard": []})
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _run_aria2_job(self, job: DownloadJob) -> None:
+        """Kéo mọi loại file trực tiếp / magnet 16 luồng bằng aria2c (fallback curl nếu thiếu aria2c)."""
+        job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
+        os.makedirs(job_dir, exist_ok=True)
+        save_only = (job.mode == "aria_save")
+        try:
+            if tools_mod.has_aria2():
+                cmd = [
+                    "aria2c",
+                    "-x", "16", "-s", "16", "-k", "1M",
+                    "--seed-time=0",
+                    "--summary-interval=2",
+                    "--console-log-level=warn",
+                    "--allow-overwrite=true",
+                    "-d", job_dir,
+                    job.url,
+                ]
+                header = "🚀 aria2c 16 luồng"
+                self.tg.edit_text(job.chat_id, job.msg_id, f"⏳ {header}: đang kết nối...", reply_markup=self._cancel_markup(job.job_id))
+                rc, _, logs = self._run_ytdlp_with_progress(job, cmd, f"⏳ {header}")
+            else:
+                if job.url.lower().startswith("magnet:"):
+                    self.tg.edit_text(
+                        job.chat_id, job.msg_id,
+                        "❌ Link Magnet cần cài aria2.\n💡 Chạy trên Termux: pkg install -y aria2",
+                        reply_markup={"inline_keyboard": []},
+                    )
+                    return
+                self.tg.edit_text(job.chat_id, job.msg_id, "⏳ Đang tải file qua curl (cài pkg install aria2 để kéo 16 luồng)...", reply_markup=self._cancel_markup(job.job_id))
+                proc = subprocess.Popen(
+                    ["curl", "-fL", "--max-time", "900", "-O", "-J", job.url],
+                    cwd=job_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                )
+                job.set_proc(proc)
+                out, _ = proc.communicate(timeout=910)
+                rc, logs = proc.returncode, (out or "").splitlines()
+
+            if job.cancelled or rc == -1:
+                return
+            if rc != 0:
+                self.tg.edit_text(
+                    job.chat_id, job.msg_id,
+                    f"❌ Tải file thất bại:\n{chr(10).join(logs[-3:])[-350:]}",
+                    reply_markup={"inline_keyboard": []},
+                )
+                return
+
+            files = [
+                os.path.join(job_dir, f) for f in os.listdir(job_dir)
+                if os.path.isfile(os.path.join(job_dir, f)) and not f.endswith(".aria2")
+            ]
+            if not files:
+                self.tg.edit_text(job.chat_id, job.msg_id, "❌ Không tìm thấy file sau khi tải.", reply_markup={"inline_keyboard": []})
+                return
+
+            files.sort(key=lambda p: os.path.getsize(p), reverse=True)
+            fp = files[0]
+            fname = os.path.basename(fp)
+            size_mb = os.path.getsize(fp) / (1024 * 1024)
+
+            if save_only or size_mb > self.cfg["TG_LIMIT_MB"]:
+                self._save_to_device(job, fp, title=os.path.splitext(fname)[0])
+                if self.history:
+                    self.history.add(job.chat_id, job.mode, job.url, title=fname, size_mb=size_mb)
+                return
+
+            self.tg.edit_text(job.chat_id, job.msg_id, f"📤 Đang gửi {fname} ({size_mb:.1f} MB)...", reply_markup={"inline_keyboard": []})
+            self.tg.send_action(job.chat_id, "upload_document")
+            ok, err = self.tg.send_document(job.chat_id, fp, caption=f"📦 {fname} ({size_mb:.1f} MB)")
+            if ok:
+                if self.history:
+                    self.history.add(job.chat_id, "aria", job.url, title=fname, size_mb=size_mb)
+                self.tg.delete_message(job.chat_id, job.msg_id)
+            else:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi file lỗi: {err}", reply_markup={"inline_keyboard": []})
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _run_audio_fx_job(self, job: DownloadJob) -> None:
+        """Phòng thu Audio FX (Bass Boost, Slowed+Reverb, Nightcore, 8D, Nhạc chuông) cho cả Link lẫn file Reply."""
+        if not has_working_ffmpeg():
+            self.tg.edit_text(
+                job.chat_id, job.msg_id,
+                "❌ Hiệu ứng âm thanh cần có ffmpeg.\n💡 Chạy trên Termux: pkg upgrade -y && pkg install -y ffmpeg",
+                reply_markup={"inline_keyboard": []},
+            )
+            return
+
+        fx_key = job.mode.replace("fx_", "", 1)
+        fx_label, af_filter = tools_mod.AUDIO_FX_PRESETS.get(fx_key, tools_mod.AUDIO_FX_PRESETS["bass"])
+        job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
+        os.makedirs(job_dir, exist_ok=True)
+        try:
+            src_fp: Optional[str] = None
+            title = str(job.extra.get("title") or "").strip()
+
+            # Nguồn 1: File đính kèm / Reply trực tiếp trong Telegram
+            tg_fid = job.extra.get("tg_file_id")
+            if tg_fid:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"📥 Đang tải file từ chat cho {fx_label}...", reply_markup=self._cancel_markup(job.job_id))
+                ext = job.extra.get("tg_ext") or ".mp3"
+                dl_path = os.path.join(job_dir, f"tg_input{ext}")
+                ok_dl, err_dl = self.tg.download_tg_file(tg_fid, dl_path)
+                if not ok_dl:
+                    self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Không tải được file từ Telegram: {err_dl}", reply_markup={"inline_keyboard": []})
+                    return
+                src_fp = dl_path
+            else:
+                # Nguồn 2: Link web
+                out_tpl = os.path.join(job_dir, "fx_src.%(ext)s")
+                cmd = [
+                    "yt-dlp", "--no-playlist", "--newline", "--no-warnings",
+                    "--write-info-json", "--write-thumbnail",
+                    "-f", "ba[ext=m4a]/ba/b",
+                    "--progress-template",
+                    "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
+                    "--print", "after_move:FILE|%(filepath)s",
+                    *self._cookies_args(),
+                    *self._ffmpeg_args(),
+                    "-o", out_tpl,
+                    job.url,
+                ]
+                rc, filepaths, logs = self._run_ytdlp_with_progress(job, cmd, f"⏳ Tải nguồn • {fx_label}")
+                if job.cancelled or rc == -1:
+                    return
+                if rc != 0:
+                    err_lines = [l for l in logs if "ERROR:" in l] or logs[-2:]
+                    self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Tải nguồn lỗi:\n{chr(10).join(err_lines)[-350:]}", reply_markup={"inline_keyboard": []})
+                    return
+                src_fp = filepaths[-1] if filepaths else None
+                if not src_fp or not os.path.exists(src_fp):
+                    cands = [os.path.join(job_dir, f) for f in os.listdir(job_dir) if not f.endswith((".json", ".jpg", ".webp", ".png"))]
+                    src_fp = cands[0] if cands else None
+                if src_fp:
+                    meta = read_ytdlp_metadata(job_dir, src_fp)
+                    title = str(meta.get("title") or title).strip()
+
+            if not src_fp or not os.path.exists(src_fp):
+                self.tg.edit_text(job.chat_id, job.msg_id, "❌ Không tìm thấy file âm thanh nguồn.", reply_markup={"inline_keyboard": []})
+                return
+
+            self.tg.edit_text(job.chat_id, job.msg_id, f"🎛 Đang xử lý phòng thu: {fx_label}...", reply_markup=self._cancel_markup(job.job_id))
+            out_mp3 = os.path.join(job_dir, f"{sanitize_filename(title or 'audio')}_{fx_key}.mp3")
+            ff_cmd = ["ffmpeg", "-y", "-v", "error"]
+
+            if fx_key == "ringtone":
+                st_s = int(job.extra.get("start") or 0)
+                en_s = int(job.extra.get("end") or (st_s + 30))
+                clip_len = max(5, min(45, en_s - st_s))
+                fade_out_st = max(0.0, clip_len - 2.0)
+                af_filter = f"afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_st:.1f}:d=2.0,alimiter=limit=0.95"
+                ff_cmd.extend(["-ss", str(st_s), "-t", str(clip_len)])
+
+            ff_cmd.extend([
+                "-i", src_fp,
+                "-vn",
+                "-af", af_filter,
+                "-acodec", "libmp3lame", "-q:a", "2",
+                out_mp3,
+            ])
+            proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            job.set_proc(proc)
+            _, ff_err = proc.communicate(timeout=300)
+            if job.cancelled:
+                return
+            if proc.returncode != 0 or not os.path.exists(out_mp3):
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Lỗi áp hiệu ứng:\n{(ff_err or '')[-250:]}", reply_markup={"inline_keyboard": []})
+                return
+
+            size_mb = os.path.getsize(out_mp3) / (1024 * 1024)
+            dur_int = probe_media_info(out_mp3).get("duration")
+            thumb = prepare_thumbnail(job_dir, src_fp)
+            disp_title = f"{title} [{fx_key.upper()}]" if title else f"Audio [{fx_key.upper()}]"
+            cap = f"{fx_label}\n📌 {disp_title[:160]}\n{format_duration(dur_int)} • {size_mb:.1f} MB".strip()
+
+            self.tg.edit_text(job.chat_id, job.msg_id, f"📤 Đang gửi bản {fx_label} ({size_mb:.1f} MB)...", reply_markup={"inline_keyboard": []})
+            self.tg.send_action(job.chat_id, "upload_audio")
+            ok, err = self.tg.send_audio(
+                job.chat_id, out_mp3, caption=cap,
+                title=disp_title[:120], performer="Termux FX Studio",
+                duration=dur_int, thumb_path=thumb,
+            )
+            if ok:
+                if self.history and job.url.startswith("http"):
+                    self.history.add(job.chat_id, job.mode, job.url, title=disp_title, size_mb=size_mb)
+                self.tg.delete_message(job.chat_id, job.msg_id)
+            else:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi file lỗi: {err}", reply_markup={"inline_keyboard": []})
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _run_tg_media_job(self, job: DownloadJob) -> None:
+        """Xử lý trực tiếp video / voice / audio có sẵn trong Telegram (/tomp3, /nen, /togif)."""
+        if not has_working_ffmpeg():
+            self.tg.edit_text(
+                job.chat_id, job.msg_id,
+                "❌ Lệnh này cần có ffmpeg.\n💡 Chạy trên Termux: pkg upgrade -y && pkg install -y ffmpeg",
+                reply_markup={"inline_keyboard": []},
+            )
+            return
+
+        tg_fid = job.extra.get("tg_file_id")
+        if not tg_fid:
+            self.tg.edit_text(job.chat_id, job.msg_id, "❌ Không tìm thấy file đính kèm.", reply_markup={"inline_keyboard": []})
+            return
+
+        job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
+        os.makedirs(job_dir, exist_ok=True)
+        try:
+            ext = job.extra.get("tg_ext") or ".mp4"
+            base_title = sanitize_filename(str(job.extra.get("title") or "telegram_media"))
+            in_path = os.path.join(job_dir, f"input{ext}")
+
+            self.tg.edit_text(job.chat_id, job.msg_id, "📥 Đang tải file từ cuộc trò chuyện...", reply_markup=self._cancel_markup(job.job_id))
+            ok_dl, err_dl = self.tg.download_tg_file(tg_fid, in_path)
+            if not ok_dl:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Tải file từ Telegram lỗi: {err_dl}", reply_markup={"inline_keyboard": []})
+                return
+
+            orig_mb = os.path.getsize(in_path) / (1024 * 1024)
+
+            if job.mode == "tg_tomp3":
+                self.tg.edit_text(job.chat_id, job.msg_id, "🎵 Đang tách âm thanh sang MP3...", reply_markup=self._cancel_markup(job.job_id))
+                out_mp3 = os.path.join(job_dir, f"{base_title}.mp3")
+                proc = subprocess.Popen(
+                    ["ffmpeg", "-y", "-v", "error", "-i", in_path, "-vn", "-acodec", "libmp3lame", "-q:a", "2", out_mp3],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                job.set_proc(proc)
+                _, err_ff = proc.communicate(timeout=240)
+                if job.cancelled:
+                    return
+                if proc.returncode != 0 or not os.path.exists(out_mp3):
+                    self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Tách MP3 lỗi:\n{(err_ff or '')[-200:]}", reply_markup={"inline_keyboard": []})
+                    return
+                sz = os.path.getsize(out_mp3) / (1024 * 1024)
+                dur = probe_media_info(out_mp3).get("duration")
+                self.tg.send_action(job.chat_id, "upload_audio")
+                ok, err = self.tg.send_audio(job.chat_id, out_mp3, caption=f"🎵 Đã tách MP3 ({sz:.1f} MB)", title=base_title, duration=dur)
+                if ok:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi MP3 lỗi: {err}", reply_markup={"inline_keyboard": []})
+                return
+
+            if job.mode == "tg_togif":
+                self.tg.edit_text(job.chat_id, job.msg_id, "🎞 Đang chuyển video sang GIF lặp (tối đa 15s)...", reply_markup=self._cancel_markup(job.job_id))
+                out_gif = os.path.join(job_dir, f"{base_title}_gif.mp4")
+                proc = subprocess.Popen(
+                    [
+                        "ffmpeg", "-y", "-v", "error", "-t", "15", "-i", in_path, "-an",
+                        "-vf", "scale='min(480,iw)':-2:flags=lanczos,fps=15",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_gif,
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                job.set_proc(proc)
+                _, err_ff = proc.communicate(timeout=240)
+                if job.cancelled:
+                    return
+                if proc.returncode != 0 or not os.path.exists(out_gif):
+                    self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Chuyển GIF lỗi:\n{(err_ff or '')[-200:]}", reply_markup={"inline_keyboard": []})
+                    return
+                sz = os.path.getsize(out_gif) / (1024 * 1024)
+                probed = probe_media_info(out_gif)
+                self.tg.send_action(job.chat_id, "upload_video")
+                ok, err = self.tg.send_animation(
+                    job.chat_id, out_gif, caption=f"🎞 GIF ({sz:.1f} MB)",
+                    width=probed.get("width"), height=probed.get("height"), duration=probed.get("duration"),
+                )
+                if ok:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi GIF lỗi: {err}", reply_markup={"inline_keyboard": []})
+                return
+
+            # tg_compress: Nén video gọn nhẹ gửi Zalo / Messenger
+            self.tg.edit_text(job.chat_id, job.msg_id, f"📉 Đang nén video ({orig_mb:.1f} MB → H.264 720p CRF 28)...", reply_markup=self._cancel_markup(job.job_id))
+            out_vid = os.path.join(job_dir, f"{base_title}_compressed.mp4")
+            proc = subprocess.Popen(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-i", in_path,
+                    "-vf", "scale='min(720,iw)':-2",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "96k",
+                    "-movflags", "+faststart",
+                    out_vid,
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            job.set_proc(proc)
+            _, err_ff = proc.communicate(timeout=360)
+            if job.cancelled:
+                return
+            if proc.returncode != 0 or not os.path.exists(out_vid):
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Nén video lỗi:\n{(err_ff or '')[-200:]}", reply_markup={"inline_keyboard": []})
+                return
+            new_mb = os.path.getsize(out_vid) / (1024 * 1024)
+            saved_pct = max(0.0, (1.0 - new_mb / max(orig_mb, 0.01)) * 100.0)
+            probed = probe_media_info(out_vid)
+            self.tg.send_action(job.chat_id, "upload_video")
+            ok, err = self.tg.send_video(
+                job.chat_id, out_vid,
+                caption=f"📉 Đã nén: {orig_mb:.1f} MB → {new_mb:.1f} MB (giảm {saved_pct:.0f}%)",
+                width=probed.get("width"), height=probed.get("height"), duration=probed.get("duration"),
+            )
+            if ok:
+                self.tg.delete_message(job.chat_id, job.msg_id)
+            else:
+                self.tg.edit_text(job.chat_id, job.msg_id, f"❌ Gửi video nén lỗi: {err}", reply_markup={"inline_keyboard": []})
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
 
 # ============================ LỆNH QUẢN TRỊ & MENU ============================
 
 def build_format_keyboard(key: str, url: str) -> dict:
+    if tools_mod.is_spotify_track_url(url):
+        return {
+            "inline_keyboard": [
+                [{"text": "🟢 Tải MP3 Spotify (kèm Ảnh bìa gốc)", "callback_data": f"spotify:{key}"}],
+                [
+                    {"text": "🔊 Bass Boost", "callback_data": f"fxmenu_sp_bass:{key}"},
+                    {"text": "🌙 Slowed+Reverb", "callback_data": f"fxmenu_sp_slowed:{key}"},
+                ],
+                [{"text": "❌ Đóng", "callback_data": f"dismiss:{key}"}],
+            ]
+        }
+
     rows = [
         [
             {"text": "🎬 Tốt nhất", "callback_data": f"best:{key}"},
@@ -1787,6 +2368,11 @@ def build_format_keyboard(key: str, url: str) -> dict:
         [
             {"text": "🎞 GIF (12s)", "callback_data": f"gif:{key}"},
             {"text": "📝 Phụ đề", "callback_data": f"sub:{key}"},
+            {"text": "🖼 Ảnh bìa", "callback_data": f"thumb:{key}"},
+        ],
+        [
+            {"text": "🎛 Hiệu ứng Audio FX", "callback_data": f"fxmenu:{key}"},
+            {"text": "🚀 Kéo file (aria2)", "callback_data": f"aria:{key}"},
         ],
         [
             {"text": "💾 Lưu máy (Video)", "callback_data": f"save_best:{key}"},
@@ -1800,6 +2386,162 @@ def build_format_keyboard(key: str, url: str) -> dict:
         ])
     rows.append([{"text": "❌ Đóng", "callback_data": f"dismiss:{key}"}])
     return {"inline_keyboard": rows}
+
+
+def build_fx_keyboard(key: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "🔊 Bass Boost", "callback_data": f"fx_bass:{key}"},
+                {"text": "🌙 Slowed + Reverb", "callback_data": f"fx_slowed:{key}"},
+            ],
+            [
+                {"text": "⚡ Nightcore", "callback_data": f"fx_nightcore:{key}"},
+                {"text": "🎧 Vòm xoay 8D", "callback_data": f"fx_8d:{key}"},
+            ],
+            [
+                {"text": "🔔 Nhạc chuông 30s (Fade)", "callback_data": f"fx_ringtone:{key}"},
+            ],
+            [
+                {"text": "⬅️ Quay lại", "callback_data": f"fxback:{key}"},
+                {"text": "❌ Đóng", "callback_data": f"dismiss:{key}"},
+            ],
+        ]
+    }
+
+
+def build_tg_image_keyboard(key: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "📝 Bóc chữ OCR (Việt/Anh)", "callback_data": f"img_ocr:{key}"},
+                {"text": "🔳 Quét mã QR / Barcode", "callback_data": f"img_qr:{key}"},
+            ],
+            [{"text": "❌ Đóng", "callback_data": f"dismiss:{key}"}],
+        ]
+    }
+
+
+def build_tg_media_keyboard(key: str, is_video: bool) -> dict:
+    rows = []
+    if is_video:
+        rows.append([
+            {"text": "🎵 Tách MP3", "callback_data": f"m_tomp3:{key}"},
+            {"text": "📉 Nén nhẹ", "callback_data": f"m_nen:{key}"},
+            {"text": "🎞 Tạo GIF", "callback_data": f"m_gif:{key}"},
+        ])
+    else:
+        rows.append([
+            {"text": "🎵 Chuyển sang MP3", "callback_data": f"m_tomp3:{key}"},
+            {"text": "🔔 Cắt nhạc chuông 30s", "callback_data": f"m_ring:{key}"},
+        ])
+    rows.append([
+        {"text": "🔊 Bass", "callback_data": f"m_bass:{key}"},
+        {"text": "🌙 Slowed", "callback_data": f"m_slowed:{key}"},
+        {"text": "⚡ Nightcore", "callback_data": f"m_nc:{key}"},
+        {"text": "🎧 8D", "callback_data": f"m_8d:{key}"},
+    ])
+    rows.append([{"text": "❌ Đóng", "callback_data": f"dismiss:{key}"}])
+    return {"inline_keyboard": rows}
+
+
+def extract_tg_image(msg: dict, check_reply: bool = True) -> Optional[Tuple[str, int, str]]:
+    """Tìm ảnh trong msg (hoặc reply_to_message). Trả về (file_id, file_size, ext)."""
+    targets = [msg]
+    if check_reply and isinstance(msg.get("reply_to_message"), dict):
+        targets.append(msg["reply_to_message"])
+    for m in targets:
+        photos = m.get("photo")
+        if isinstance(photos, list) and photos:
+            best = photos[-1]
+            return best["file_id"], int(best.get("file_size") or 0), ".jpg"
+        doc = m.get("document")
+        if isinstance(doc, dict):
+            mime = (doc.get("mime_type") or "").lower()
+            fname = (doc.get("file_name") or "").lower()
+            if mime.startswith("image/") or fname.endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp")):
+                ext = os.path.splitext(fname)[1] or ".jpg"
+                return doc["file_id"], int(doc.get("file_size") or 0), ext
+    return None
+
+
+def extract_tg_media(msg: dict, check_reply: bool = True) -> Optional[Dict[str, Any]]:
+    """Tìm video / audio / voice trong msg (hoặc reply_to_message)."""
+    targets = [msg]
+    if check_reply and isinstance(msg.get("reply_to_message"), dict):
+        targets.append(msg["reply_to_message"])
+    for m in targets:
+        if isinstance(m.get("video"), dict):
+            v = m["video"]
+            fn = v.get("file_name") or "video.mp4"
+            return {
+                "file_id": v["file_id"],
+                "file_size": int(v.get("file_size") or 0),
+                "ext": os.path.splitext(fn)[1] or ".mp4",
+                "title": os.path.splitext(fn)[0],
+                "is_video": True,
+            }
+        if isinstance(m.get("video_note"), dict):
+            vn = m["video_note"]
+            return {
+                "file_id": vn["file_id"],
+                "file_size": int(vn.get("file_size") or 0),
+                "ext": ".mp4",
+                "title": "video_note",
+                "is_video": True,
+            }
+        if isinstance(m.get("animation"), dict):
+            an = m["animation"]
+            return {
+                "file_id": an["file_id"],
+                "file_size": int(an.get("file_size") or 0),
+                "ext": ".mp4",
+                "title": "animation",
+                "is_video": True,
+            }
+        if isinstance(m.get("audio"), dict):
+            a = m["audio"]
+            fn = a.get("file_name") or a.get("title") or "audio.mp3"
+            return {
+                "file_id": a["file_id"],
+                "file_size": int(a.get("file_size") or 0),
+                "ext": os.path.splitext(fn)[1] or ".mp3",
+                "title": a.get("title") or os.path.splitext(fn)[0],
+                "is_video": False,
+            }
+        if isinstance(m.get("voice"), dict):
+            vo = m["voice"]
+            return {
+                "file_id": vo["file_id"],
+                "file_size": int(vo.get("file_size") or 0),
+                "ext": ".ogg",
+                "title": "voice_message",
+                "is_video": False,
+            }
+        doc = m.get("document")
+        if isinstance(doc, dict):
+            mime = (doc.get("mime_type") or "").lower()
+            fn = doc.get("file_name") or ""
+            low = fn.lower()
+            if low == "cookies.txt":
+                continue
+            if mime.startswith("video/") or low.endswith((".mp4", ".mkv", ".mov", ".webm", ".avi")):
+                return {
+                    "file_id": doc["file_id"],
+                    "file_size": int(doc.get("file_size") or 0),
+                    "ext": os.path.splitext(fn)[1] or ".mp4",
+                    "title": os.path.splitext(fn)[0] or "video",
+                    "is_video": True,
+                }
+            if mime.startswith("audio/") or low.endswith((".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus")):
+                return {
+                    "file_id": doc["file_id"],
+                    "file_size": int(doc.get("file_size") or 0),
+                    "ext": os.path.splitext(fn)[1] or ".mp3",
+                    "title": os.path.splitext(fn)[0] or "audio",
+                    "is_video": False,
+                }
+    return None
 
 
 def is_allowed(chat_id: int, cfg: Dict[str, Any]) -> bool:
@@ -1817,9 +2559,7 @@ def is_admin(chat_id: int, cfg: Dict[str, Any]) -> bool:
 def parse_clip_args(text: str) -> Tuple[Optional[int], Optional[int], Optional[str]]:
     """Parse `/cat 0:15 0:45 <url>` hoặc `/gif [0:10 0:18] <url>`."""
     urls = extract_urls(text)
-    if not urls:
-        return None, None, None
-    url = urls[0]
+    url = urls[0] if urls else None
     tokens = text.split()[1:]
     times: List[int] = []
     for tok in tokens:
@@ -1833,6 +2573,119 @@ def parse_clip_args(text: str) -> Tuple[Optional[int], Optional[int], Optional[s
     if len(times) == 2:
         return times[0], times[1], url
     return None, None, url
+
+
+def run_ocr_worker(tg: TelegramClient, cfg: Dict[str, Any], chat_id: int,
+                   file_id: str, ext: str, msg_id: Optional[int] = None) -> None:
+    if msg_id:
+        tg.edit_text(chat_id, msg_id, "📝 Đang nhận diện chữ Tiếng Việt / Anh (Tesseract OCR)...", reply_markup={"inline_keyboard": []})
+    else:
+        msg_id = tg.send_text(chat_id, "📝 Đang nhận diện chữ Tiếng Việt / Anh (Tesseract OCR)...")
+
+    work_dir = os.path.join(cfg["TMP_DIR_ABS"], f"ocr_{int(time.time() * 1000)}")
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        img_path = os.path.join(work_dir, f"img{ext}")
+        ok, err = tg.download_tg_file(file_id, img_path)
+        if not ok:
+            tg.edit_text(chat_id, msg_id, f"❌ Tải ảnh lỗi: {err}")
+            return
+        ok_ocr, result = tools_mod.run_ocr_image(img_path, cfg["TMP_DIR_ABS"])
+        if not ok_ocr:
+            tg.edit_text(chat_id, msg_id, result)
+            return
+        if len(result) <= 3800:
+            tg.edit_text(chat_id, msg_id, f"📝 KẾT QUẢ OCR:\n\n{result}")
+        else:
+            txt_fp = os.path.join(work_dir, "ocr_result.txt")
+            with open(txt_fp, "w", encoding="utf-8") as f:
+                f.write(result + "\n")
+            tg.send_document(chat_id, txt_fp, caption=f"📝 Kết quả OCR ({len(result)} ký tự)")
+            tg.delete_message(chat_id, msg_id)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def run_qr_decode_worker(tg: TelegramClient, cfg: Dict[str, Any], chat_id: int,
+                         file_id: str, ext: str, msg_id: Optional[int] = None) -> None:
+    if msg_id:
+        tg.edit_text(chat_id, msg_id, "🔳 Đang quét mã QR / Barcode...", reply_markup={"inline_keyboard": []})
+    else:
+        msg_id = tg.send_text(chat_id, "🔳 Đang quét mã QR / Barcode...")
+
+    work_dir = os.path.join(cfg["TMP_DIR_ABS"], f"qrd_{int(time.time() * 1000)}")
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        img_path = os.path.join(work_dir, f"qr{ext}")
+        ok, err = tg.download_tg_file(file_id, img_path)
+        if not ok:
+            tg.edit_text(chat_id, msg_id, f"❌ Tải ảnh lỗi: {err}")
+            return
+        ok_qr, decoded = tools_mod.decode_qr_image(img_path)
+        if ok_qr:
+            tg.edit_text(chat_id, msg_id, f"✅ Nội dung mã quét được:\n\n{decoded}")
+        else:
+            tg.edit_text(chat_id, msg_id, decoded)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def run_qr_generate_worker(tg: TelegramClient, cfg: Dict[str, Any], chat_id: int, content: str) -> None:
+    work_dir = os.path.join(cfg["TMP_DIR_ABS"], f"qrg_{int(time.time() * 1000)}")
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        out_png = os.path.join(work_dir, "qrcode.png")
+        ok, err = tools_mod.generate_qr_image(content, out_png)
+        if not ok:
+            tg.send_text(chat_id, f"❌ Tạo mã QR lỗi: {err}")
+            return
+        tg.send_action(chat_id, "upload_photo")
+        ok_s, err_s = tg.send_photo_group(chat_id, [out_png], caption=f"🔳 QR: {content[:200]}")
+        if not ok_s:
+            tg.send_text(chat_id, f"❌ Gửi ảnh QR lỗi: {err_s}")
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def run_tts_worker(tg: TelegramClient, cfg: Dict[str, Any], chat_id: int, text: str) -> None:
+    msg_id = tg.send_text(chat_id, "🗣 Đang chuyển văn bản thành giọng nói MP3...")
+    work_dir = os.path.join(cfg["TMP_DIR_ABS"], f"tts_{int(time.time() * 1000)}")
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        out_mp3 = os.path.join(work_dir, "tts_voice.mp3")
+        ok, engine = tools_mod.synthesize_tts_mp3(text, out_mp3, voice=cfg.get("TTS_VOICE", "vi-VN-HoaiMyNeural"))
+        if not ok:
+            tg.edit_text(chat_id, msg_id, f"❌ {engine}")
+            return
+        dur = probe_media_info(out_mp3).get("duration")
+        tg.send_action(chat_id, "upload_audio")
+        preview = text[:80] + ("..." if len(text) > 80 else "")
+        ok_s, err_s = tg.send_audio(
+            chat_id, out_mp3,
+            caption=f"🗣 {preview}\n🎙 Nguồn giọng: {engine}",
+            title=preview[:60], performer=engine, duration=dur,
+        )
+        if ok_s:
+            tg.delete_message(chat_id, msg_id)
+        else:
+            tg.edit_text(chat_id, msg_id, f"❌ Gửi audio lỗi: {err_s}")
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def build_schedule_view(chat_id: int, scheduler: tools_mod.DownloadScheduler) -> Tuple[str, dict]:
+    items = scheduler.list_for_chat(chat_id)
+    if not items:
+        return "⏰ Hiện chưa có lịch hẹn tải nào.\n💡 Dùng: /hen 02:00 <link> hoặc /hen 30m <link>", {"inline_keyboard": []}
+    lines = ["⏰ DANH SÁCH HẸN GIỜ TẢI:\n"]
+    rows = []
+    for idx, it in enumerate(items, 1):
+        lbl = MODE_LABELS.get(it["mode"], it["mode"])
+        short_u = it["url"] if len(it["url"]) <= 48 else it["url"][:45] + "..."
+        lines.append(f"{idx}. [{it['run_str']}] {lbl}\n   {short_u}")
+        rows.append([{"text": f"🗑 Hủy hẹn #{idx} ({it['run_str']})", "callback_data": f"sdel:{it['id']}"}])
+    rows.append([{"text": "❌ Đóng", "callback_data": "dismiss:0"}])
+    return "\n".join(lines), {"inline_keyboard": rows}
 
 
 def run_youtube_search(tg: TelegramClient, cfg: Dict[str, Any], chat_id: int, query: str,
@@ -1902,7 +2755,6 @@ def run_media_info(tg: TelegramClient, cfg: Dict[str, Any], chat_id: int, url: s
         views = d.get("view_count")
         views_str = f"{int(views):,}" if isinstance(views, (int, float)) else "N/A"
 
-        # Ước lượng dung lượng theo chiều cao & audio
         fmts = d.get("formats") or []
         best_audio_sz = 0
         height_sz: Dict[int, int] = {}
@@ -2018,41 +2870,35 @@ def build_history_view(chat_id: int, history: HistoryStore, pending: Dict[str, s
 
 
 def run_update_tools(tg: TelegramClient, chat_id: int) -> None:
-    msg_id = tg.send_text(chat_id, "🔄 Đang cập nhật yt-dlp (và gallery-dl nếu có)...")
+    msg_id = tg.send_text(chat_id, "🔄 Đang cập nhật bộ công cụ Python (yt-dlp, gallery-dl, gtts, segno, edge-tts)...")
     old_ver = get_tool_version(["yt-dlp", "--version"]) or "chưa có"
     results = []
     try:
         r = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
-            capture_output=True, text=True, timeout=240,
+            [sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "gallery-dl", "gtts", "segno"],
+            capture_output=True, text=True, timeout=300,
         )
         new_ver = get_tool_version(["yt-dlp", "--version"]) or "lỗi"
         if r.returncode == 0:
             results.append(f"✅ yt-dlp: {old_ver} → {new_ver}")
+            results.append("✅ gallery-dl, gtts, segno: đã cập nhật")
         else:
-            results.append(f"❌ yt-dlp cập nhật lỗi:\n{(r.stderr or r.stdout)[-200:]}")
+            results.append(f"❌ Cập nhật pip lỗi:\n{(r.stderr or r.stdout)[-200:]}")
     except Exception as e:
-        results.append(f"❌ yt-dlp lỗi: {e}")
+        results.append(f"❌ Lỗi cập nhật: {e}")
 
-    if shutil.which("gallery-dl"):
+    if tools_mod.has_edge_tts():
         try:
-            old_g = get_tool_version(["gallery-dl", "--version"]) or "?"
-            r2 = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-U", "gallery-dl"],
-                capture_output=True, text=True, timeout=180,
-            )
-            new_g = get_tool_version(["gallery-dl", "--version"]) or "?"
-            if r2.returncode == 0:
-                results.append(f"✅ gallery-dl: {old_g} → {new_g}")
-            else:
-                results.append("⚠️ gallery-dl cập nhật thất bại")
+            subprocess.run([sys.executable, "-m", "pip", "install", "-U", "edge-tts"], capture_output=True, timeout=180)
+            results.append("✅ edge-tts (giọng đọc Neural): đã cập nhật")
         except Exception:
-            results.append("⚠️ gallery-dl cập nhật lỗi")
+            pass
 
     tg.edit_text(chat_id, msg_id, "\n".join(results))
 
 
-def build_status_text(cfg: Dict[str, Any], dm: DownloadManager, started_at: float) -> str:
+def build_status_text(cfg: Dict[str, Any], dm: DownloadManager,
+                      scheduler: tools_mod.DownloadScheduler, started_at: float) -> str:
     running, queued = dm.get_stats()
     uptime_s = int(time.time() - started_at)
     h, rem = divmod(uptime_s, 3600)
@@ -2068,50 +2914,52 @@ def build_status_text(cfg: Dict[str, Any], dm: DownloadManager, started_at: floa
 
     ytdlp_v = get_tool_version(["yt-dlp", "--version"]) or "❌ Chưa cài"
     ffmpeg_v = get_ffmpeg_diag()
-    gdl_v = get_tool_version(["gallery-dl", "--version"]) or "Chưa cài"
+    aria_str = "⚡ Bật (16x)" if (tools_mod.has_aria2() and cfg.get("USE_ARIA2", True)) else ("⏸ Tắt" if tools_mod.has_aria2() else "Chưa cài")
+    sb_str = "✅ Bật" if cfg.get("SPONSORBLOCK") else "⏸ Tắt"
     cookies_ok = "✅ Đang bật" if (os.path.exists(cfg["COOKIES_ABS"]) and os.path.getsize(cfg["COOKIES_ABS"]) > 0) else "Không có"
 
     return (
-        "📊 TRẠNG THÁI BOT VIDEO (TERMUX v3)\n"
-        f"⏱ Uptime: {h}h {m}m {s}s\n"
-        f"⬇️ Đang tải: {running}/{cfg['MAX_CONCURRENT']} • Hàng đợi: {queued}\n"
+        "📊 TRẠNG THÁI SIÊU BOT TERMUX v4\n"
+        f"⏱ Uptime bot: {h}h {m}m {s}s\n"
+        f"⬇️ Đang tải: {running}/{cfg['MAX_CONCURRENT']} • Hàng đợi: {queued} • Hẹn giờ: {scheduler.count_all()}\n"
         f"🔋 Pin: {get_battery_text()}\n"
         f"💾 Bộ nhớ: {disk_str}\n"
-        f"📂 Thư mục lưu máy: {cfg['SAVE_DIR']}\n"
-        f"🛠 yt-dlp: {ytdlp_v}\n"
-        f"🎞 ffmpeg: {ffmpeg_v} • gallery-dl: {gdl_v}\n"
+        f"🛠 yt-dlp: {ytdlp_v} • ffmpeg: {ffmpeg_v}\n"
+        f"🚀 Turbo aria2c: {aria_str} • SponsorBlock: {sb_str}\n"
         f"🍪 cookies.txt: {cookies_ok}\n"
-        f"🔒 Whitelist: {len(cfg['ALLOWED_IDS']) if cfg['ALLOWED_IDS'] else 'Mở (dùng /lock để khóa)'}"
+        f"🔒 Whitelist: {len(cfg['ALLOWED_IDS']) if cfg['ALLOWED_IDS'] else 'Mở (dùng /lock để khóa)'}\n"
+        "💡 Gõ /phone để xem chi tiết RAM, IP, OCR, QR, TTS, Cloud..."
     )
 
 
 HELP_TEXT = (
-    "🎬 BOT TẢI VIDEO / AUDIO TERMUX v3\n\n"
-    "📌 Tải nhanh:\n"
-    "• Dán link (hoặc Share trực tiếp từ TikTok/YouTube/FB/IG/X) → hiện menu chọn định dạng\n"
-    "• /tai <link> → Video tốt nhất\n"
-    "• /720 <link> | /480 <link> | /small <link> → chọn chất lượng / <50MB\n"
-    "• /mp3 <link> → Audio MP3\n"
+    "🎬 SIÊU BOT MEDIA & TERMUX STUDIO v4\n\n"
+    "📌 1. Tải Video / Nhạc / Spotify / File 16 luồng:\n"
+    "• Dán link bất kỳ (TikTok, YT, FB, IG, X, Spotify...) → hiện menu chọn chất lượng & hiệu ứng\n"
+    "• /tai <link> | /v720 <link> | /v480 <link> | /small <link>\n"
+    "• /mp3 <link> → tải MP3 tự nhúng ảnh bìa & tên ca sĩ\n"
+    "• /spotify <link> → tải nhạc chuẩn từ link Spotify + bìa gốc\n"
+    "• /aria <link_hoặc_magnet> | /arialuu <link> → kéo mọi file 16 luồng (aria2c)\n"
     "• /luu <link> → lưu thẳng vào /sdcard/Download/BotVideo\n"
-    "• /anh <link> → tải ảnh / TikTok slideshow\n"
-    "• /pl <link> | /plmp3 <link> → tải Playlist\n\n"
-    "✨ Tiện ích mới:\n"
-    "• /tim <từ khóa> → tìm Top 5 video YouTube & chọn tải\n"
-    "• /nhac <tên bài> → tìm & tải thẳng nhạc MP3\n"
-    "• /cat <bắt_đầu> <kết_thúc> <link> → cắt đoạn video (vd: /cat 0:15 0:45 link)\n"
-    "• /gif [bắt_đầu kết_thúc] <link> → tạo GIF lặp (mặc định 12s đầu)\n"
-    "• /info <link> → xem thông tin & dung lượng trước khi tải\n"
-    "• /sub <link> → tải phụ đề (.srt và bản .txt sạch)\n"
-    "• /files → xem, gửi lại hoặc xóa file đã lưu trong máy\n"
-    "• /history → xem 10 lượt tải gần nhất & tải lại nhanh\n\n"
-    "🛠 Quản trị & Bảo mật:\n"
-    "• /lock | /unlock → khóa/mở bot chỉ mình bạn dùng\n"
-    "• /cancel → hủy toàn bộ tác vụ đang tải\n"
-    "• /status → trạng thái bot, pin, bộ nhớ, ffmpeg\n"
-    "• /update → cập nhật yt-dlp & gallery-dl\n"
-    "• /clean → dọn sạch file tạm\n"
-    "• /myid → lấy Chat ID của bạn\n"
-    "• Gửi file cookies.txt vào chat → tự cập nhật cookies"
+    "• /anh <link> | /thumb <link> → tải slideshow ảnh / lấy ảnh bìa HD\n"
+    "• /pl <link> | /plmp3 <link> → tải cả Playlist\n\n"
+    "🎛 2. Phòng Thu Audio FX & Biến Đổi File Ngay Trong Chat:\n"
+    "• Gửi thẳng ảnh / video / voice vào bot (hoặc Reply kèm lệnh):\n"
+    "• /bass | /slowed | /nightcore | /fx8d | /nhacchuong [link hoặc reply]\n"
+    "• /tomp3 (tách MP3) | /nen (nén video gửi Zalo) | /togif (đổi sang GIF)\n"
+    "• /cat 0:15 0:45 <link> | /gif [0:10 0:18] <link> | /sub <link> | /info <link>\n\n"
+    "🧠 3. Đồ Chơi Tích Hợp (Tìm nhạc, OCR, QR, Giọng đọc, Hẹn giờ):\n"
+    "• /tim <từ khóa> | /nhac <tên bài> → tìm & tải không cần link\n"
+    "• /ocr (reply ảnh) → bóc chữ Tiếng Việt + Anh (Tesseract)\n"
+    "• /qr <nội dung> | /quetqr (reply ảnh) → tạo & quét mã QR / Barcode\n"
+    "• /tts <văn bản> (hoặc reply tin nhắn) | /voice → đọc chữ thành MP3 (Hoài My / Nam Minh)\n"
+    "• /hen <02:00 hoặc 30m> <link> | /lichhen → hẹn giờ tải tự động\n\n"
+    "📱 4. Trạm Điều Khiển Điện Thoại & Quản Trị:\n"
+    "• /phone → xem RAM, Pin, Wi-Fi/IP, Uptime & trạng thái toàn bộ tool\n"
+    "• /clip | /setclip <chữ> → đọc/ghi Clipboard điện thoại từ xa\n"
+    "• /speak <câu> | /torch on|off | /findphone → phát loa, bật đèn pin, rung tìm máy\n"
+    "• /turbo (bật/tắt aria2 16x) | /sponsor (tự cắt quảng cáo YT) | /setcloud <remote:Folder>\n"
+    "• /files | /history | /lock | /unlock | /status | /update | /clean | /cancel"
 )
 
 
@@ -2130,9 +2978,14 @@ def main() -> None:
     tg = TelegramClient(cfg["TELE_TOKEN"])
     history = HistoryStore(HISTORY_PATH)
     dm = DownloadManager(cfg, tg, history=history)
+    scheduler = tools_mod.DownloadScheduler(
+        enqueue_cb=lambda cid, u, m: dm.enqueue(cid, u, mode=m),
+        notify_cb=lambda cid, txt: tg.send_text(cid, txt),
+    )
     started_at = time.time()
 
     pending: Dict[str, str] = {}
+    media_pending: Dict[str, Dict[str, Any]] = {}
     file_map: Dict[str, str] = {}
     state_lock = threading.Lock()
     seq_box = [0]
@@ -2142,15 +2995,15 @@ def main() -> None:
         seq_box[0] += 1
         return f"{int(time.time()) % 100000}_{seq_box[0]}"
 
-    # Đăng ký Menu lệnh `/` trên Telegram
     if tg.set_my_commands(BOT_COMMANDS):
         print(f"[Menu] Đã đăng ký {len(BOT_COMMANDS)} lệnh vào menu '/' của Telegram.")
     else:
-        print("[Cảnh báo] Chưa đăng ký được menu lệnh '/' (sẽ vẫn hoạt động bình thường).")
+        print("[Cảnh báo] Chưa đăng ký được menu lệnh '/' (vẫn gõ lệnh bình thường).")
 
     def _handle_signal(signum, _frame):
         print(f"\n[Thoát] Nhận tín hiệu {signum}, đang dừng bot...")
         stop_flag.set()
+        scheduler.shutdown()
         dm.shutdown()
 
     signal.signal(signal.SIGINT, _handle_signal)
@@ -2165,8 +3018,8 @@ def main() -> None:
         pass
 
     print(
-        f"[{datetime.now().strftime('%H:%M:%S')}] Bot tải video v3 đã sẵn sàng! "
-        f"(MAX_CONCURRENT={cfg['MAX_CONCURRENT']}, yt-dlp={get_tool_version(['yt-dlp', '--version'])})"
+        f"[{datetime.now().strftime('%H:%M:%S')}] Siêu Bot Termux v4 đã sẵn sàng! "
+        f"(MAX_CONCURRENT={cfg['MAX_CONCURRENT']}, aria2={tools_mod.has_aria2()}, yt-dlp={get_tool_version(['yt-dlp', '--version'])})"
     )
 
     while not stop_flag.is_set():
@@ -2206,8 +3059,99 @@ def main() -> None:
                     if action == "dismiss":
                         with state_lock:
                             pending.pop(key, None)
+                            media_pending.pop(key, None)
                         tg.answer_callback(cb_id)
                         tg.delete_message(chat_id, msg_id)
+                        continue
+
+                    if action == "sdel":
+                        ok = scheduler.remove(key, chat_id=chat_id)
+                        tg.answer_callback(cb_id, "🗑 Đã hủy lịch hẹn!" if ok else "Lịch hẹn không tồn tại.")
+                        txt, kb = build_schedule_view(chat_id, scheduler)
+                        tg.edit_text(chat_id, msg_id, txt, reply_markup=kb)
+                        continue
+
+                    if action == "fxmenu":
+                        with state_lock:
+                            url = pending.get(key)
+                        if not url:
+                            tg.answer_callback(cb_id, "Link đã hết hạn, hãy gửi lại.")
+                            continue
+                        tg.answer_callback(cb_id, "🎛 Chọn hiệu ứng âm thanh")
+                        short_url = url if len(url) <= 70 else url[:67] + "..."
+                        tg.edit_text(chat_id, msg_id, f"🎛 Chọn hiệu ứng Audio FX:\n{short_url}", reply_markup=build_fx_keyboard(key))
+                        continue
+
+                    if action == "fxback":
+                        with state_lock:
+                            url = pending.get(key)
+                        if not url:
+                            tg.answer_callback(cb_id, "Link đã hết hạn.")
+                            continue
+                        tg.answer_callback(cb_id)
+                        short_url = url if len(url) <= 70 else url[:67] + "..."
+                        tg.edit_text(chat_id, msg_id, f"📥 Chọn định dạng tải:\n{short_url}", reply_markup=build_format_keyboard(key, url))
+                        continue
+
+                    if action in ("fxmenu_sp_bass", "fxmenu_sp_slowed"):
+                        with state_lock:
+                            url = pending.pop(key, None)
+                        if not url:
+                            tg.answer_callback(cb_id, "Link đã hết hạn.")
+                            continue
+                        sp = tools_mod.resolve_spotify_track(url)
+                        target_u = f"ytsearch1:{sp['query']}" if sp else url
+                        fx_mode = "fx_bass" if action.endswith("bass") else "fx_slowed"
+                        tg.answer_callback(cb_id, "🎛 Bắt đầu xử lý Spotify FX!")
+                        dm.enqueue(chat_id, target_u, mode=fx_mode, msg_id=msg_id, extra={"title": sp["title"] if sp else ""})
+                        continue
+
+                    if action in ("img_ocr", "img_qr"):
+                        with state_lock:
+                            info = media_pending.pop(key, None)
+                        if not info:
+                            tg.answer_callback(cb_id, "Ảnh đã xử lý hoặc hết hạn.")
+                            continue
+                        tg.answer_callback(cb_id, "Đang xử lý ảnh...")
+                        worker = run_ocr_worker if action == "img_ocr" else run_qr_decode_worker
+                        threading.Thread(
+                            target=worker,
+                            args=(tg, cfg, chat_id, info["file_id"], info["ext"], msg_id),
+                            daemon=True,
+                        ).start()
+                        continue
+
+                    if action.startswith("m_"):
+                        with state_lock:
+                            minfo = media_pending.pop(key, None)
+                        if not minfo:
+                            tg.answer_callback(cb_id, "File đã xử lý hoặc hết hạn.")
+                            continue
+                        if minfo["file_size"] > 20 * 1024 * 1024:
+                            tg.answer_callback(cb_id, "File > 20MB!")
+                            tg.edit_text(
+                                chat_id, msg_id,
+                                f"⚠️ Telegram giới hạn Bot chỉ tải ngược được file có sẵn trong chat tối đa 20 MB "
+                                f"(file này {minfo['file_size'] / (1024*1024):.1f} MB). Hãy gửi bằng link nhé!",
+                                reply_markup={"inline_keyboard": []},
+                            )
+                            continue
+                        m_map = {
+                            "m_tomp3": "tg_tomp3",
+                            "m_nen": "tg_compress",
+                            "m_gif": "tg_togif",
+                            "m_bass": "fx_bass",
+                            "m_slowed": "fx_slowed",
+                            "m_nc": "fx_nightcore",
+                            "m_8d": "fx_8d",
+                            "m_ring": "fx_ringtone",
+                        }
+                        target_mode = m_map.get(action, "tg_tomp3")
+                        tg.answer_callback(cb_id, f"Bắt đầu: {MODE_LABELS.get(target_mode, target_mode)}")
+                        dm.enqueue(
+                            chat_id, "tg://file", mode=target_mode, msg_id=msg_id,
+                            extra={"tg_file_id": minfo["file_id"], "tg_ext": minfo["ext"], "title": minfo["title"]},
+                        )
                         continue
 
                     if action == "srch":
@@ -2331,17 +3275,47 @@ def main() -> None:
                             tg.send_text(chat_id, f"❌ Lưu cookies.txt lỗi: {err}")
                         continue
 
+                # Nếu người dùng gửi thẳng Ảnh hoặc Video/Audio/Voice không kèm chữ -> bung menu Studio tương ứng!
                 if not text:
+                    img_attach = extract_tg_image(msg, check_reply=False)
+                    if img_attach:
+                        fid, fsz, fext = img_attach
+                        with state_lock:
+                            k = next_key()
+                            media_pending[k] = {"file_id": fid, "file_size": fsz, "ext": fext}
+                            while len(media_pending) > 100:
+                                media_pending.pop(next(iter(media_pending)))
+                        tg.send_text(chat_id, "🖼 Bạn muốn xử lý ảnh này thế nào?", reply_markup=build_tg_image_keyboard(k))
+                        continue
+
+                    med_attach = extract_tg_media(msg, check_reply=False)
+                    if med_attach:
+                        with state_lock:
+                            k = next_key()
+                            media_pending[k] = med_attach
+                            while len(media_pending) > 100:
+                                media_pending.pop(next(iter(media_pending)))
+                        sz_mb = med_attach["file_size"] / (1024 * 1024)
+                        tg.send_text(
+                            chat_id,
+                            f"🎛 Chọn công cụ xử lý cho {med_attach['title'][:45]} ({sz_mb:.1f} MB):",
+                            reply_markup=build_tg_media_keyboard(k, is_video=med_attach["is_video"]),
+                        )
+                        continue
                     continue
 
                 parts = text.split(maxsplit=1)
                 cmd_word = parts[0].lower().split("@")[0]
                 arg_str = parts[1].strip() if len(parts) > 1 else ""
+                reply_msg = msg.get("reply_to_message") if isinstance(msg.get("reply_to_message"), dict) else {}
+                reply_text = (reply_msg.get("text") or reply_msg.get("caption") or "").strip()
 
                 if cmd_word in ("/start", "/help"):
                     tg.send_text(chat_id, HELP_TEXT)
                 elif cmd_word == "/status":
-                    tg.send_text(chat_id, build_status_text(cfg, dm, started_at))
+                    tg.send_text(chat_id, build_status_text(cfg, dm, scheduler, started_at))
+                elif cmd_word == "/phone":
+                    tg.send_text(chat_id, tools_mod.build_phone_dashboard(cfg, get_battery_text, get_ffmpeg_diag))
                 elif cmd_word == "/cancel":
                     n = dm.cancel_all_for_chat(chat_id)
                     tg.send_text(chat_id, f"🛑 Đã hủy {n} tác vụ." if n else "ℹ️ Không có tác vụ nào đang chạy.")
@@ -2375,12 +3349,223 @@ def main() -> None:
                         cfg["ALLOWED_IDS"].clear()
                         save_config_access(cfg)
                         tg.send_text(chat_id, "🔓 Đã mở khóa bot (mọi người đều có thể dùng).")
+                elif cmd_word == "/turbo":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                        cfg["USE_ARIA2"] = not cfg.get("USE_ARIA2", True)
+                        save_config_access(cfg)
+                        note = "" if tools_mod.has_aria2() else "\n⚠️ Máy chưa cài aria2 — chạy: pkg install -y aria2"
+                        tg.send_text(chat_id, f"🚀 Tăng tốc aria2c 16 luồng: {'ĐÃ BẬT ⚡' if cfg['USE_ARIA2'] else 'ĐÃ TẮT ⏸'}{note}")
+                elif cmd_word == "/sponsor":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                        cfg["SPONSORBLOCK"] = not cfg.get("SPONSORBLOCK", False)
+                        save_config_access(cfg)
+                        tg.send_text(chat_id, f"🛡 Tự động cắt quảng cáo SponsorBlock (YouTube): {'ĐÃ BẬT ✅' if cfg['SPONSORBLOCK'] else 'ĐÃ TẮT ⏸'}")
+                elif cmd_word == "/setcloud":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    elif not arg_str:
+                        cur = cfg.get("RCLONE_REMOTE") or "Chưa gán"
+                        tg.send_text(
+                            chat_id,
+                            f"☁️ Rclone Cloud hiện tại: {cur}\n"
+                            "• Gán remote: /setcloud gdrive:BotVideo\n"
+                            "• Tắt cloud: /setcloud off",
+                        )
+                    else:
+                        cfg["RCLONE_REMOTE"] = "" if arg_str.lower() == "off" else arg_str
+                        save_config_access(cfg)
+                        tg.send_text(
+                            chat_id,
+                            f"☁️ Đã lưu Rclone Cloud: {cfg['RCLONE_REMOTE'] or 'TẮT'}",
+                        )
+                elif cmd_word == "/clip":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                        ok, res = tools_mod.termux_get_clipboard()
+                        tg.send_text(chat_id, f"📋 Clipboard điện thoại:\n\n{res}" if ok else res)
+                elif cmd_word == "/setclip":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                         clip_txt = arg_str or reply_text
+                         if not clip_txt:
+                             tg.send_text(chat_id, "⚠️ Cú pháp: /setclip <nội dung> (hoặc reply tin nhắn)")
+                         else:
+                             _, res = tools_mod.termux_set_clipboard(clip_txt)
+                             tg.send_text(chat_id, res)
+                elif cmd_word == "/speak":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                        spk_txt = arg_str or reply_text
+                        if not spk_txt:
+                            tg.send_text(chat_id, "⚠️ Cú pháp: /speak <câu muốn phát ra loa điện thoại>")
+                        else:
+                            _, res = tools_mod.termux_speak_loud(spk_txt)
+                            tg.send_text(chat_id, res)
+                elif cmd_word == "/torch":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                        _, res = tools_mod.termux_toggle_torch(arg_str or "on")
+                        tg.send_text(chat_id, res)
+                elif cmd_word == "/findphone":
+                    if not is_admin(chat_id, cfg):
+                        tg.send_text(chat_id, "⛔ Chỉ admin mới dùng được lệnh này.")
+                    else:
+                        _, res = tools_mod.termux_find_phone()
+                        tg.send_text(chat_id, res)
                 elif cmd_word == "/files":
                     txt, kb = build_saved_files_view(cfg, file_map, state_lock, next_key)
                     tg.send_text(chat_id, txt, reply_markup=kb)
                 elif cmd_word == "/history":
                     txt, kb = build_history_view(chat_id, history, pending, state_lock, next_key)
                     tg.send_text(chat_id, txt, reply_markup=kb)
+                elif cmd_word == "/lichhen":
+                    txt, kb = build_schedule_view(chat_id, scheduler)
+                    tg.send_text(chat_id, txt, reply_markup=kb)
+                elif cmd_word in ("/hen", "/henmp3"):
+                    sp_args = arg_str.split(maxsplit=1)
+                    urls = extract_urls(arg_str) or extract_urls(reply_text)
+                    run_at = tools_mod.parse_schedule_time(sp_args[0]) if sp_args else None
+                    if not run_at or not urls:
+                        tg.send_text(
+                            chat_id,
+                            f"⚠️ Cú pháp: {cmd_word} <HH:MM hoặc 30m/2h> <link>\n"
+                            f"Ví dụ:\n• {cmd_word} 02:00 https://youtu.be/...\n• {cmd_word} 45m https://youtu.be/...",
+                        )
+                    else:
+                        h_mode = "mp3" if cmd_word == "/henmp3" else "best"
+                        for u_item in urls[:5]:
+                            scheduler.add(chat_id, run_at, u_item, mode=h_mode)
+                        tg.send_text(
+                            chat_id,
+                            f"⏰ Đã hẹn tải {len(urls[:5])} link vào lúc {run_at.strftime('%H:%M ngày %d/%m')} "
+                            f"({MODE_LABELS[h_mode]}).\nXem / hủy lịch: /lichhen",
+                        )
+                elif cmd_word == "/ocr":
+                    img = extract_tg_image(msg, check_reply=True)
+                    if not img:
+                        tg.send_text(chat_id, "⚠️ Hãy gửi ảnh kèm chú thích /ocr, hoặc Reply lệnh /ocr vào bức ảnh cần bóc chữ.")
+                    else:
+                        threading.Thread(
+                            target=run_ocr_worker,
+                            args=(tg, cfg, chat_id, img[0], img[2], None),
+                            daemon=True,
+                        ).start()
+                elif cmd_word == "/quetqr":
+                    img = extract_tg_image(msg, check_reply=True)
+                    if not img:
+                        tg.send_text(chat_id, "⚠️ Hãy gửi ảnh chứa mã QR kèm /quetqr, hoặc Reply lệnh /quetqr vào ảnh.")
+                    else:
+                        threading.Thread(
+                            target=run_qr_decode_worker,
+                            args=(tg, cfg, chat_id, img[0], img[2], None),
+                            daemon=True,
+                        ).start()
+                elif cmd_word == "/qr":
+                    qr_txt = arg_str or reply_text
+                    if not qr_txt:
+                        tg.send_text(chat_id, "⚠️ Cú pháp: /qr <link hoặc văn bản cần tạo mã QR>")
+                    else:
+                        threading.Thread(target=run_qr_generate_worker, args=(tg, cfg, chat_id, qr_txt), daemon=True).start()
+                elif cmd_word == "/voice":
+                    cur = cfg.get("TTS_VOICE", "vi-VN-HoaiMyNeural")
+                    nxt_v, nxt_lbl = (
+                        tools_mod.TTS_VOICES[1] if cur == tools_mod.TTS_VOICES[0][0] else tools_mod.TTS_VOICES[0]
+                    )
+                    cfg["TTS_VOICE"] = nxt_v
+                    save_config_access(cfg)
+                    tg.send_text(chat_id, f"🎙 Đã đổi giọng đọc /tts sang: {nxt_lbl}")
+                elif cmd_word == "/tts":
+                    tts_txt = arg_str or reply_text
+                    if not tts_txt:
+                        tg.send_text(chat_id, "⚠️ Cú pháp: /tts <văn bản cần đọc> (hoặc Reply lệnh /tts vào tin nhắn chữ)")
+                    else:
+                        threading.Thread(target=run_tts_worker, args=(tg, cfg, chat_id, tts_txt), daemon=True).start()
+                elif cmd_word in ("/tomp3", "/nen", "/togif"):
+                    med = extract_tg_media(msg, check_reply=True)
+                    if not med:
+                        tg.send_text(chat_id, f"⚠️ Hãy Reply lệnh {cmd_word} vào một video / voice / file âm thanh trong chat.")
+                    elif med["file_size"] > 20 * 1024 * 1024:
+                        tg.send_text(
+                            chat_id,
+                            f"⚠️ File này nặng {med['file_size'] / (1024*1024):.1f} MB (>20 MB giới hạn tải ngược của Telegram Bot API). "
+                            "Với file nặng hãy dùng link web nhé!",
+                        )
+                    else:
+                        t_map = {"/tomp3": "tg_tomp3", "/nen": "tg_compress", "/togif": "tg_togif"}
+                        dm.enqueue(
+                            chat_id, "tg://file", mode=t_map[cmd_word],
+                            extra={"tg_file_id": med["file_id"], "tg_ext": med["ext"], "title": med["title"]},
+                        )
+                elif cmd_word in ("/bass", "/slowed", "/nightcore", "/8d", "/fx8d", "/nhacchuong"):
+                    fx_map = {
+                        "/bass": "fx_bass",
+                        "/slowed": "fx_slowed",
+                        "/nightcore": "fx_nightcore",
+                        "/8d": "fx_8d",
+                        "/fx8d": "fx_8d",
+                        "/nhacchuong": "fx_ringtone",
+                    }
+                    fx_mode = fx_map[cmd_word]
+                    start_s, end_s, url = parse_clip_args(text)
+                    if not url and reply_text:
+                        r_urls = extract_urls(reply_text)
+                        url = r_urls[0] if r_urls else None
+                    med = extract_tg_media(msg, check_reply=True) if not url else None
+
+                    extra_fx: Dict[str, Any] = {}
+                    if start_s is not None and end_s is not None and end_s > start_s:
+                        extra_fx["start"] = start_s
+                        extra_fx["end"] = end_s
+
+                    if url:
+                        if tools_mod.is_spotify_track_url(url):
+                            sp = tools_mod.resolve_spotify_track(url)
+                            if sp:
+                                url = f"ytsearch1:{sp['query']}"
+                                extra_fx["title"] = sp["title"]
+                        dm.enqueue(chat_id, url, mode=fx_mode, extra=extra_fx)
+                    elif med:
+                        if med["file_size"] > 20 * 1024 * 1024:
+                            tg.send_text(chat_id, "⚠️ File trong chat vượt quá giới hạn 20 MB của Telegram Bot API.")
+                        else:
+                            extra_fx.update({"tg_file_id": med["file_id"], "tg_ext": med["ext"], "title": med["title"]})
+                            dm.enqueue(chat_id, "tg://file", mode=fx_mode, extra=extra_fx)
+                    else:
+                        tg.send_text(
+                            chat_id,
+                            f"⚠️ Cú pháp: {cmd_word} <link> (hoặc Reply {cmd_word} vào file nhạc/video/voice trong chat).",
+                        )
+                elif cmd_word in ("/aria", "/arialuu"):
+                    urls = extract_urls(text) or extract_urls(reply_text)
+                    magnet_m = re.search(r"magnet:\?xt=urn:[^\s]+", text + " " + reply_text, re.I)
+                    targets = urls if urls else ([magnet_m.group(0)] if magnet_m else [])
+                    if not targets:
+                        tg.send_text(chat_id, f"⚠️ Cú pháp: {cmd_word} <link_file_trực_tiếp_hoặc_magnet>")
+                    else:
+                        a_mode = "aria_save" if cmd_word == "/arialuu" else "aria"
+                        for t_url in targets[:3]:
+                            dm.enqueue(chat_id, t_url, mode=a_mode)
+                elif cmd_word == "/spotify":
+                    urls = extract_urls(text) or extract_urls(reply_text)
+                    if not urls:
+                        tg.send_text(chat_id, "⚠️ Cú pháp: /spotify <link bài hát Spotify>")
+                    else:
+                        for u_sp in urls[:3]:
+                            dm.enqueue(chat_id, u_sp, mode="spotify")
+                elif cmd_word == "/thumb":
+                    urls = extract_urls(text) or extract_urls(reply_text)
+                    if not urls:
+                        tg.send_text(chat_id, "⚠️ Cú pháp: /thumb <link video>")
+                    else:
+                        dm.enqueue(chat_id, urls[0], mode="thumb")
                 elif cmd_word == "/tim":
                     if not arg_str:
                         tg.send_text(chat_id, "⚠️ Cú pháp: /tim <từ khóa>\nVí dụ: /tim sơn tùng lạc trôi")
@@ -2396,7 +3581,7 @@ def main() -> None:
                     else:
                         dm.enqueue(chat_id, f"ytsearch1:{arg_str}", mode="mp3")
                 elif cmd_word == "/info":
-                    urls = extract_urls(text)
+                    urls = extract_urls(text) or extract_urls(reply_text)
                     if not urls:
                         tg.send_text(chat_id, "⚠️ Cú pháp: /info <link>")
                     else:
@@ -2407,6 +3592,9 @@ def main() -> None:
                         ).start()
                 elif cmd_word == "/cat":
                     start_s, end_s, url = parse_clip_args(text)
+                    if not url and reply_text:
+                        r_u = extract_urls(reply_text)
+                        url = r_u[0] if r_u else None
                     if not url or start_s is None or end_s is None or end_s <= start_s:
                         tg.send_text(
                             chat_id,
@@ -2417,6 +3605,9 @@ def main() -> None:
                         dm.enqueue(chat_id, url, mode="clip", extra={"start": start_s, "end": end_s})
                 elif cmd_word == "/gif":
                     start_s, end_s, url = parse_clip_args(text)
+                    if not url and reply_text:
+                        r_u = extract_urls(reply_text)
+                        url = r_u[0] if r_u else None
                     if not url:
                         tg.send_text(
                             chat_id,
@@ -2428,13 +3619,16 @@ def main() -> None:
                         extra = {"start": start_s, "end": end_s} if (start_s is not None and end_s is not None) else {}
                         dm.enqueue(chat_id, url, mode="gif", extra=extra)
                 elif cmd_word == "/sub":
-                    urls = extract_urls(text)
+                    urls = extract_urls(text) or extract_urls(reply_text)
                     if not urls:
                         tg.send_text(chat_id, "⚠️ Cú pháp: /sub <link>")
                     else:
                         dm.enqueue(chat_id, urls[0], mode="sub")
-                elif cmd_word in ("/tai", "/v", "/720", "/480", "/small", "/mp3", "/luu", "/save", "/anh", "/slide", "/pl", "/plmp3"):
-                    urls = extract_urls(text)
+                elif cmd_word in (
+                    "/tai", "/v", "/720", "/v720", "/480", "/v480", "/small",
+                    "/mp3", "/luu", "/save", "/anh", "/slide", "/pl", "/plmp3",
+                ):
+                    urls = extract_urls(text) or extract_urls(reply_text)
                     if not urls:
                         tg.send_text(chat_id, f"⚠️ Vui lòng kèm link sau lệnh {cmd_word}.")
                         continue
@@ -2442,7 +3636,9 @@ def main() -> None:
                         "/tai": "best",
                         "/v": "best",
                         "/720": "720",
+                        "/v720": "720",
                         "/480": "480",
+                        "/v480": "480",
                         "/small": "small",
                         "/mp3": "mp3",
                         "/luu": "save_best",
@@ -2454,9 +3650,12 @@ def main() -> None:
                     }
                     mode = cmd_map[cmd_word]
                     for url in urls[:5]:
-                        dm.enqueue(chat_id, url, mode=mode)
+                        if mode == "mp3" and tools_mod.is_spotify_track_url(url):
+                            dm.enqueue(chat_id, url, mode="spotify")
+                        else:
+                            dm.enqueue(chat_id, url, mode=mode)
                 else:
-                    # Tự bắt link nằm ở bất kỳ đâu trong tin nhắn (Share từ TikTok, YouTube, FB...)
+                    # Tự bắt link nằm ở bất kỳ đâu trong tin nhắn (Share từ TikTok, YouTube, FB, Spotify...)
                     urls = extract_urls(text)
                     if not urls:
                         continue
@@ -2467,9 +3666,10 @@ def main() -> None:
                             while len(pending) > 100:
                                 pending.pop(next(iter(pending)))
                         short_url = url if len(url) <= 70 else url[:67] + "..."
+                        header_lbl = "🟢 Link Spotify! Chọn chế độ tải:" if tools_mod.is_spotify_track_url(url) else "📥 Chọn định dạng tải:"
                         tg.send_text(
                             chat_id,
-                            f"📥 Chọn định dạng tải:\n{short_url}",
+                            f"{header_lbl}\n{short_url}",
                             reply_markup=build_format_keyboard(k, url),
                         )
 
