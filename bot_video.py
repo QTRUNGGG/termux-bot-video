@@ -197,9 +197,38 @@ def get_tool_version(cmd: List[str]) -> Optional[str]:
         return None
 
 
+def get_ffmpeg_dir() -> Optional[str]:
+    """Trả về thư mục chứa ffmpeg nếu cả ffmpeg và ffprobe đều chạy được."""
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return None
+    if get_tool_version(["ffmpeg", "-version"]) is None:
+        return None
+    if get_tool_version(["ffprobe", "-version"]) is None:
+        return None
+    return os.path.dirname(ff)
+
+
 def has_working_ffmpeg() -> bool:
-    """Kiểm tra ffmpeg vừa có mặt vừa chạy được (tránh trường hợp Termux thiếu thư viện .so)."""
-    return get_tool_version(["ffmpeg", "-version"]) is not None
+    """Kiểm tra ffmpeg + ffprobe vừa có mặt vừa chạy được (tránh lỗi thiếu thư viện .so trên Termux)."""
+    return get_ffmpeg_dir() is not None
+
+
+def get_ffmpeg_diag() -> str:
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return "❌ Chưa cài"
+    try:
+        r = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or "").strip().splitlines()
+            short = err[0][:70] if err else f"exit {r.returncode}"
+            return f"❌ Lỗi chạy ({short})"
+    except Exception as e:
+        return f"❌ Lỗi ({e})"
+    if get_tool_version(["ffprobe", "-version"]) is None:
+        return "❌ Thiếu/lỗi ffprobe"
+    return "✅ Hoạt động"
 
 
 def get_battery_text() -> str:
@@ -835,6 +864,10 @@ class DownloadManager:
             return ["--cookies", cpath]
         return []
 
+    def _ffmpeg_args(self) -> List[str]:
+        fdir = get_ffmpeg_dir()
+        return ["--ffmpeg-location", fdir] if fdir else []
+
     def _save_to_device(self, job: DownloadJob, file_path: str, title: str = "") -> None:
         save_dir = self.cfg["SAVE_DIR"]
         try:
@@ -1051,6 +1084,7 @@ class DownloadManager:
                 "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                 "--print", "after_move:FILE|%(filepath)s",
                 *self._cookies_args(),
+                *self._ffmpeg_args(),
                 *fmt_args,
                 "-o", out_tpl,
                 job.url,
@@ -1398,7 +1432,7 @@ def build_status_text(cfg: Dict[str, Any], dm: DownloadManager, started_at: floa
         disk_str = "N/A"
 
     ytdlp_v = get_tool_version(["yt-dlp", "--version"]) or "❌ Chưa cài"
-    ffmpeg_v = "✅ Hoạt động" if has_working_ffmpeg() else "❌ Thiếu/lỗi (chạy: pkg upgrade -y && pkg install -y ffmpeg)"
+    ffmpeg_v = get_ffmpeg_diag()
     gdl_v = get_tool_version(["gallery-dl", "--version"]) or "Chưa cài"
     cookies_ok = "✅ Đang bật" if (os.path.exists(cfg["COOKIES_ABS"]) and os.path.getsize(cfg["COOKIES_ABS"]) > 0) else "Không có"
 
