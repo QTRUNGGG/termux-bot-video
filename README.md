@@ -1,23 +1,17 @@
-# Bot Tải Video Telegram cho Termux (v2)
+# Bot Tải Video Telegram cho Termux (v3)
 
-Bot Telegram tải Video / Audio / Playlist / Ảnh (Slideshow) tối ưu cho Termux trên Android.
+Bot Telegram tải Video / Audio / Playlist / Ảnh (Slideshow) + Tìm nhạc / Cắt clip / GIF / Phụ đề tối ưu cho Termux trên Android.
 
 ## Tính năng nổi bật
-- **Tách cấu hình an toàn**: Lưu token & danh sách `ALLOWED_IDS` trong `~/bot_video_config.json` (không đụng `config.json` của bot khác).
-- **Tự bắt link khi Share**: Hỗ trợ dán link kèm tiêu đề chia sẻ từ TikTok, YouTube, Facebook, Instagram, X...
-- **Chọn chất lượng & lưu máy**: `Tốt nhất`, `720p`, `480p`, `<50MB`, `MP3`, `Ảnh/Slideshow`, `Lưu thẳng vào /sdcard/Download/BotVideo`, `Playlist`.
-- **Hàng đợi & tiến độ realtime**: Giới hạn luồng tải song song chống tràn RAM, thanh `%` trực tiếp, nút `Hủy tải` và lệnh `/cancel`.
-- **Sửa méo tỉ lệ video & dọn rác triệt để**: Đính kèm `width/height/duration/thumbnail`, cô lập thư mục tạm theo từng job để xóa sạch file `.part`.
-- **Quản trị ngay trên Telegram**: `/status`, `/update`, `/clean`, `/myid`, gửi trực tiếp `cookies.txt` vào chat.
+- **Menu lệnh `/` tự động trên Telegram**: Gõ `/` hoặc bấm nút **Menu** là hiện đủ 24 lệnh bấm chọn ngay.
+- **Tìm & tải không cần copy link**: `/tim <từ khóa>` (Top 5 YouTube kèm nút chọn) và `/nhac <tên bài>` (tải thẳng MP3).
+- **Cắt clip, tạo GIF, tải phụ đề**: `/cat 0:15 0:45 <link>`, `/gif [0:10 0:18] <link>`, `/sub <link>` (xuất cả `.srt` lẫn `.txt` sạch), `/info <link>` (xem dung lượng trước khi tải).
+- **Quản lý file & lịch sử**: `/files` (xem, gửi lại hoặc xóa file đã lưu trong `/sdcard/Download/BotVideo`), `/history` (10 lượt tải gần nhất + tải lại nhanh).
+- **Bảo mật & quản trị ngay trên chat**: `/lock` / `/unlock` (khóa bot chỉ mình bạn dùng, tự lưu `~/bot_video_config.json`), `/status`, `/update`, `/clean`, `/cancel`, gửi trực tiếp `cookies.txt`.
+- **Chạy mượt trên Termux**: Hàng đợi tải chống tràn RAM, thanh tiến độ `%` realtime, dọn sạch 100% file rác theo từng job, và tự fallback `.m4a`/`.mp4` nếu máy chưa cài `ffmpeg`.
 
 ## Cài đặt / Nâng cấp nhanh trên Termux (1 lệnh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/QTRUNGGG/termux-bot-video/main/install_termux.sh | bash
 ```
-
-Lệnh trên sẽ tự động:
-1. Cài `ffmpeg` (nếu thiếu) và cập nhật `yt-dlp`, `gallery-dl`, `requests`.
-2. Backup bản `~/bot_video.py` cũ sang `~/bot_video.py.bak` và tự trích `TELE_TOKEN` sang `~/bot_video_config.json`.
-3. Tải `bot_video.py` bản mới, dừng tiến trình cũ và chạy ngầm bản mới.
-4. Kiểm tra trên Telegram bằng lệnh `/status` và `/myid`.
