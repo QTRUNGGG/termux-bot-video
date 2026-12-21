@@ -189,10 +189,17 @@ def get_tool_version(cmd: List[str]) -> Optional[str]:
         return None
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            return None
         out = (r.stdout or r.stderr or "").strip().splitlines()
         return out[0][:80] if out else "installed"
     except Exception:
-        return "installed"
+        return None
+
+
+def has_working_ffmpeg() -> bool:
+    """Kiểm tra ffmpeg vừa có mặt vừa chạy được (tránh trường hợp Termux thiếu thư viện .so)."""
+    return get_tool_version(["ffmpeg", "-version"]) is not None
 
 
 def get_battery_text() -> str:
@@ -629,10 +636,27 @@ MODE_LABELS = {
 }
 
 
-def build_ytdlp_format(mode: str) -> Tuple[bool, List[str]]:
-    """Trả về (is_audio, extra_args) tương ứng với mode."""
+def build_ytdlp_format(mode: str, has_ffmpeg: Optional[bool] = None) -> Tuple[bool, List[str]]:
+    """Trả về (is_audio, extra_args) tương ứng với mode. Tự hạ về luồng gốc nếu thiếu ffmpeg."""
+    if has_ffmpeg is None:
+        has_ffmpeg = has_working_ffmpeg()
+
     if mode in ("mp3", "save_mp3", "pl_mp3"):
-        return True, ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        if has_ffmpeg:
+            return True, ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        # Không có ffmpeg: tải luồng âm thanh m4a gốc (Telegram & Android phát trực tiếp được)
+        return True, ["-f", "ba[ext=m4a]/ba[ext=mp3]/ba/b"]
+
+    if not has_ffmpeg:
+        # Không có ffmpeg: chỉ chọn luồng đơn đã ghép sẵn video+audio
+        if mode == "480":
+            return False, ["-f", "b[height<=480][ext=mp4]/b[height<=480]/b[ext=mp4]/b"]
+        if mode == "small":
+            return False, ["-f", "b[filesize<48M][ext=mp4]/b[height<=480][ext=mp4]/b[ext=mp4]/b"]
+        if mode == "720":
+            return False, ["-f", "b[height<=720][ext=mp4]/b[ext=mp4]/b"]
+        return False, ["-f", "b[ext=mp4]/b"]
+
     if mode == "720":
         return False, [
             "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b",
@@ -1374,7 +1398,7 @@ def build_status_text(cfg: Dict[str, Any], dm: DownloadManager, started_at: floa
         disk_str = "N/A"
 
     ytdlp_v = get_tool_version(["yt-dlp", "--version"]) or "❌ Chưa cài"
-    ffmpeg_v = "✅ Có" if shutil.which("ffmpeg") else "❌ Chưa cài"
+    ffmpeg_v = "✅ Hoạt động" if has_working_ffmpeg() else "❌ Thiếu/lỗi (chạy: pkg upgrade -y && pkg install -y ffmpeg)"
     gdl_v = get_tool_version(["gallery-dl", "--version"]) or "Chưa cài"
     cookies_ok = "✅ Đang bật" if (os.path.exists(cfg["COOKIES_ABS"]) and os.path.getsize(cfg["COOKIES_ABS"]) > 0) else "Không có"
 

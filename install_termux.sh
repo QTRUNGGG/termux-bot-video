@@ -11,16 +11,16 @@ echo "============================================"
 echo "  Cai dat / Nang cap Bot Video Termux v2"
 echo "============================================"
 
-# 1. Cai ffmpeg va curl neu chua co
+# 1. Cai ffmpeg va curl neu chua co hoac bi loi thu vien
 if command -v pkg >/dev/null 2>&1; then
-  if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "[1/5] Dang cai ffmpeg..."
-    pkg install -y ffmpeg || (pkg update -y && pkg install -y ffmpeg)
+  if ! ffmpeg -version >/dev/null 2>&1; then
+    echo "[1/5] Dang cai / sua ffmpeg..."
+    pkg install -y ffmpeg || (pkg update -y && pkg install -y ffmpeg) || echo "  -> CANH BAO: Khong tu cai duoc ffmpeg (bot van chay duoc che do du phong m4a/mp4; chay 'pkg upgrade -y && pkg install -y ffmpeg' de dung du MP3/1080p)."
   else
-    echo "[1/5] ffmpeg da co san."
+    echo "[1/5] ffmpeg hoat dong binh thuong."
   fi
   if ! command -v curl >/dev/null 2>&1; then
-    pkg install -y curl
+    pkg install -y curl || true
   fi
 else
   echo "[1/5] Khong thay lenh pkg (bo qua buoc cai ffmpeg)."
