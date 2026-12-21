@@ -1,0 +1,14 @@
+{
+  "TELE_TOKEN": "YOUR_BOT_TOKEN_HERE",
+  "ALLOWED_IDS": [],
+  "ADMIN_IDS": [],
+  "MAX_CONCURRENT": 2,
+  "MAX_PLAYLIST_ITEMS": 10,
+  "MAX_PHOTOS": 20,
+  "SAVE_DIR": "/sdcard/Download/BotVideo",
+  "TMP_DIR": "tmp_bot_video",
+  "COOKIES_FILE": "cookies.txt",
+  "TG_LIMIT_MB": 49.5,
+  "DOWNLOAD_TIMEOUT_SEC": 900,
+  "PROGRESS_EDIT_INTERVAL_SEC": 2.5
+}

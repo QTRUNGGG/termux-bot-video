@@ -1,0 +1,7 @@
+bot_video_config.json
+cookies.txt
+tmp_bot_video/
+*.log
+*.bak
+__pycache__/
+*.pyc
