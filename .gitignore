@@ -1,6 +1,7 @@
 bot_video_config.json
 bot_video_history.json
 bot_video_schedule.json
+bot_data.db*
 *.pid
 cookies.txt
 tmp_bot_video/

@@ -654,19 +654,22 @@ def parse_schedule_time(token: str, now: Optional[datetime] = None) -> Optional[
 
 
 class DownloadScheduler:
-    """Bộ hẹn giờ tải tự động chạy nền, tự lưu ra JSON để không mất lịch khi khởi động lại máy."""
+    """Bộ hẹn giờ tải tự động chạy nền (hỗ trợ lưu SQLite BotDB hoặc file JSON)."""
 
     def __init__(self, enqueue_cb: Callable[[int, str, str], Any],
                  notify_cb: Callable[[int, str], Any],
-                 store_path: Optional[str] = None):
+                 store_path: Optional[str] = None,
+                 db: Any = None):
         self._enqueue_cb = enqueue_cb
         self._notify_cb = notify_cb
         self._store_path = store_path
+        self._db = db
         self._items: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._seq = 0
         self._stop = threading.Event()
-        self._load()
+        if self._db is None:
+            self._load()
         self._thread = threading.Thread(target=self._loop, name="scheduler", daemon=True)
         self._thread.start()
 
@@ -705,6 +708,9 @@ class DownloadScheduler:
             pass
 
     def add(self, chat_id: int, run_at: datetime, url: str, mode: str = "best") -> str:
+        run_str = run_at.strftime("%H:%M %d/%m")
+        if self._db is not None:
+            return self._db.add_schedule(chat_id, run_at.timestamp(), run_str, url, mode=mode)
         with self._lock:
             self._seq += 1
             sid = f"s{self._seq}"
@@ -712,7 +718,7 @@ class DownloadScheduler:
                 "id": sid,
                 "chat_id": int(chat_id),
                 "run_ts": run_at.timestamp(),
-                "run_str": run_at.strftime("%H:%M %d/%m"),
+                "run_str": run_str,
                 "url": url,
                 "mode": mode,
             }
@@ -720,6 +726,8 @@ class DownloadScheduler:
             return sid
 
     def remove(self, sid: str, chat_id: Optional[int] = None) -> bool:
+        if self._db is not None:
+            return self._db.remove_schedule(sid, chat_id=chat_id)
         with self._lock:
             it = self._items.get(sid)
             if not it:
@@ -731,12 +739,16 @@ class DownloadScheduler:
             return True
 
     def list_for_chat(self, chat_id: int) -> List[Dict[str, Any]]:
+        if self._db is not None:
+            return self._db.list_schedules(chat_id)
         with self._lock:
             items = [dict(v) for v in self._items.values() if v["chat_id"] == int(chat_id)]
         items.sort(key=lambda x: x["run_ts"])
         return items
 
     def count_all(self) -> int:
+        if self._db is not None:
+            return self._db.count_schedules()
         with self._lock:
             return len(self._items)
 
@@ -747,15 +759,18 @@ class DownloadScheduler:
         while not self._stop.is_set():
             now_ts = time.time()
             due: List[Dict[str, Any]] = []
-            with self._lock:
-                changed = False
-                for sid, it in list(self._items.items()):
-                    if it["run_ts"] <= now_ts:
-                        due.append(it)
-                        self._items.pop(sid, None)
-                        changed = True
-                if changed:
-                    self._save_locked()
+            if self._db is not None:
+                due = self._db.pop_due_schedules(now_ts)
+            else:
+                with self._lock:
+                    changed = False
+                    for sid, it in list(self._items.items()):
+                        if it["run_ts"] <= now_ts:
+                            due.append(it)
+                            self._items.pop(sid, None)
+                            changed = True
+                    if changed:
+                        self._save_locked()
             for it in due:
                 try:
                     self._notify_cb(it["chat_id"], f"⏰ Đến giờ hẹn ({it['run_str']})! Bắt đầu tải:\n{it['url']}")

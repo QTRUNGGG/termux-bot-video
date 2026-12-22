@@ -14,5 +14,15 @@
   "USE_ARIA2": true,
   "SPONSORBLOCK": false,
   "TTS_VOICE": "vi-VN-HoaiMyNeural",
-  "RCLONE_REMOTE": ""
+  "RCLONE_REMOTE": "",
+  "LINK_PREVIEW": true,
+  "GEMINI_API_KEY": "",
+  "GROQ_API_KEY": "",
+  "AI_CHAT_MODE": false,
+  "CITY": "Hà Nội",
+  "BATTERY_ALERT": true,
+  "OTP_FORWARD": false,
+  "MORNING_BRIEFING": false,
+  "SENTRY_MODE": false,
+  "WEB_PORT": 8765
 }
