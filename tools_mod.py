@@ -118,16 +118,17 @@ def has_rclone() -> bool:
     return _cmd_works(["rclone", "version"])
 
 
-# ============================ ARIA2 TURBO ============================
+# ============================ TURBO & ARIA2 ============================
 
-def build_aria2_ytdlp_args(cfg: Dict[str, Any]) -> List[str]:
-    """Trả về tham số tăng tốc 16 luồng aria2c cho yt-dlp nếu đang bật."""
-    if not cfg.get("USE_ARIA2", True) or not has_aria2():
+def build_turbo_ytdlp_args(cfg: Dict[str, Any]) -> List[str]:
+    """Tăng tốc đa luồng gốc của yt-dlp (--concurrent-fragments 8) để luôn mượt thanh % và không lỗi HLS/TikTok/FB."""
+    if not cfg.get("USE_ARIA2", True):
         return []
-    return [
-        "--downloader", "aria2c",
-        "--downloader-args", "aria2c:-x 16 -s 16 -k 1M --summary-interval=2 --console-log-level=warn",
-    ]
+    return ["--concurrent-fragments", "8"]
+
+
+# Giữ tên cũ để tương thích ngược
+build_aria2_ytdlp_args = build_turbo_ytdlp_args
 
 
 def parse_aria2_progress(line: str) -> Optional[Tuple[float, str, str, str]]:
@@ -653,17 +654,55 @@ def parse_schedule_time(token: str, now: Optional[datetime] = None) -> Optional[
 
 
 class DownloadScheduler:
-    """Bộ hẹn giờ tải tự động chạy nền nhẹ nhàng cho Termux."""
+    """Bộ hẹn giờ tải tự động chạy nền, tự lưu ra JSON để không mất lịch khi khởi động lại máy."""
 
-    def __init__(self, enqueue_cb: Callable[[int, str, str], Any], notify_cb: Callable[[int, str], Any]):
+    def __init__(self, enqueue_cb: Callable[[int, str, str], Any],
+                 notify_cb: Callable[[int, str], Any],
+                 store_path: Optional[str] = None):
         self._enqueue_cb = enqueue_cb
         self._notify_cb = notify_cb
+        self._store_path = store_path
         self._items: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._seq = 0
         self._stop = threading.Event()
+        self._load()
         self._thread = threading.Thread(target=self._loop, name="scheduler", daemon=True)
         self._thread.start()
+
+    def _load(self) -> None:
+        if not self._store_path or not os.path.exists(self._store_path):
+            return
+        try:
+            with open(self._store_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                for it in data:
+                    if isinstance(it, dict) and it.get("id") and it.get("url") and it.get("chat_id"):
+                        sid = str(it["id"])
+                        self._items[sid] = it
+                        m = re.match(r"^s(\d+)$", sid)
+                        if m:
+                            self._seq = max(self._seq, int(m.group(1)))
+        except Exception:
+            pass
+
+    def _save_locked(self) -> None:
+        if not self._store_path:
+            return
+        try:
+            tmp = self._store_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(list(self._items.values()), f, ensure_ascii=False, indent=2)
+                f.write("\n")
+                f.flush()
+            os.replace(tmp, self._store_path)
+            try:
+                os.chmod(self._store_path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            pass
 
     def add(self, chat_id: int, run_at: datetime, url: str, mode: str = "best") -> str:
         with self._lock:
@@ -671,12 +710,13 @@ class DownloadScheduler:
             sid = f"s{self._seq}"
             self._items[sid] = {
                 "id": sid,
-                "chat_id": chat_id,
+                "chat_id": int(chat_id),
                 "run_ts": run_at.timestamp(),
                 "run_str": run_at.strftime("%H:%M %d/%m"),
                 "url": url,
                 "mode": mode,
             }
+            self._save_locked()
             return sid
 
     def remove(self, sid: str, chat_id: Optional[int] = None) -> bool:
@@ -684,14 +724,15 @@ class DownloadScheduler:
             it = self._items.get(sid)
             if not it:
                 return False
-            if chat_id is not None and it["chat_id"] != chat_id:
+            if chat_id is not None and it["chat_id"] != int(chat_id):
                 return False
             self._items.pop(sid, None)
+            self._save_locked()
             return True
 
     def list_for_chat(self, chat_id: int) -> List[Dict[str, Any]]:
         with self._lock:
-            items = [dict(v) for v in self._items.values() if v["chat_id"] == chat_id]
+            items = [dict(v) for v in self._items.values() if v["chat_id"] == int(chat_id)]
         items.sort(key=lambda x: x["run_ts"])
         return items
 
@@ -707,10 +748,14 @@ class DownloadScheduler:
             now_ts = time.time()
             due: List[Dict[str, Any]] = []
             with self._lock:
+                changed = False
                 for sid, it in list(self._items.items()):
                     if it["run_ts"] <= now_ts:
                         due.append(it)
                         self._items.pop(sid, None)
+                        changed = True
+                if changed:
+                    self._save_locked()
             for it in due:
                 try:
                     self._notify_cb(it["chat_id"], f"⏰ Đến giờ hẹn ({it['run_str']})! Bắt đầu tải:\n{it['url']}")

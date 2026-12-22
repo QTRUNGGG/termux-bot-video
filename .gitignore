@@ -1,5 +1,7 @@
 bot_video_config.json
 bot_video_history.json
+bot_video_schedule.json
+*.pid
 cookies.txt
 tmp_bot_video/
 *.log

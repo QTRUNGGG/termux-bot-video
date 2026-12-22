@@ -131,21 +131,22 @@ mv "${TOOLS_FILE}.new" "$TOOLS_FILE"
 mv "${BOT_FILE}.new" "$BOT_FILE"
 chmod +x "$BOT_FILE"
 
-# 5. Dung bot cu
-echo "[5/6] Dang dung tien trinh bot cu (neu co)..."
+# 5. Dung bot cu va vong lap start_bot.sh cu (chong trung tien trinh 409 Conflict)
+echo "[5/6] Dang dung tien trinh bot cu & watchdog cu (neu co)..."
 python3 - <<'PYEOF'
 import os, signal, time
 my_pid = os.getpid()
+my_ppid = os.getppid()
 killed = []
 for pid_str in os.listdir("/proc"):
     if not pid_str.isdigit():
         continue
     pid = int(pid_str)
-    if pid == my_pid:
+    if pid in (my_pid, my_ppid):
         continue
     try:
         cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "ignore").replace("\x00", " ")
-        if "python" in cmd and "bot_video.py" in cmd:
+        if ("bot_video.py" in cmd or "start_bot.sh" in cmd) and "install_termux" not in cmd:
             os.kill(pid, signal.SIGTERM)
             killed.append(pid)
     except Exception:
@@ -155,14 +156,36 @@ if killed:
     time.sleep(1.5)
 PYEOF
 
-# 6. Khoi dong Sieu Bot v4 chay ngam
-echo "[6/6] Dang khoi dong Sieu Bot v4..."
+# 6. Dong bo script tu khoi dong ~/.termux/boot/start_bot.sh & chay ngam Sieu Bot v4.1
+echo "[6/6] Dang cap nhat ~/.termux/boot/start_bot.sh & khoi dong Sieu Bot v4.1..."
+mkdir -p "$HOME/.termux/boot"
+cat <<'BOOTEOF' > "$HOME/.termux/boot/start_bot.sh"
+#!/data/data/com.termux/files/usr/bin/bash
 command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock || true
-nohup python3 -u "$BOT_FILE" > "$LOG_FILE" 2>&1 &
+
+if [ -f "$HOME/bot_video.pid" ]; then
+  OLD_PID=$(cat "$HOME/bot_video.pid" 2>/dev/null || true)
+  if [ -n "$OLD_PID" ] && [ -d "/proc/$OLD_PID" ]; then
+    if tr '\0' ' ' < "/proc/$OLD_PID/cmdline" 2>/dev/null | grep -q "bot_video.py"; then
+      exit 0
+    fi
+  fi
+fi
+
+nohup bash -c '
+  while true; do
+    python3 -u "$HOME/bot_video.py" >> "$HOME/bot_video.log" 2>&1
+    sleep 5
+  done
+' >/dev/null 2>&1 &
+BOOTEOF
+chmod +x "$HOME/.termux/boot/start_bot.sh"
+
+"$HOME/.termux/boot/start_bot.sh"
 sleep 2
 
 echo "--------------------------------------------------"
 echo "Log khoi dong ($LOG_FILE):"
 tail -n 12 "$LOG_FILE" || true
 echo "--------------------------------------------------"
-echo "XONG! Mo Telegram go /phone hoac /start de trai nghiem full do choi v4!"
+echo "XONG! Mo Telegram bam /start hoac /menu de hien ban phim 4 o vuong v4.1!"
