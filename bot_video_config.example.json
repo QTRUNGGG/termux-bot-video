@@ -10,7 +10,7 @@
   "COOKIES_FILE": "cookies.txt",
   "TG_LIMIT_MB": 0,
   "TELEGRAM_API_BASE": "https://api.telegram.org",
-  "VAULT_CHUNK_MB": 45,
+  "VAULT_CHUNK_MB": 19,
   "DOWNLOAD_TIMEOUT_SEC": 900,
   "PROGRESS_EDIT_INTERVAL_SEC": 2.5,
   "USE_ARIA2": true,

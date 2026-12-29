@@ -159,7 +159,7 @@ for k in ("BATTERY_ALERT", "OTP_FORWARD", "SENTRY_MODE"):
 # Đảm bảo các khóa VPS mới tồn tại
 cfg.setdefault("TG_LIMIT_MB", 0)
 cfg.setdefault("TELEGRAM_API_BASE", "https://api.telegram.org")
-cfg.setdefault("VAULT_CHUNK_MB", 45)
+cfg.setdefault("VAULT_CHUNK_MB", 19)
 cfg.setdefault("MAX_CONCURRENT", 1)
 
 tmp = cfg_path + ".tmp"

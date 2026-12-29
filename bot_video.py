@@ -4,7 +4,7 @@ bot_video.py — Siêu Bot Media & VPS Linux Studio v5.
 Tích hợp đầy đủ:
   - Giao diện HTML Mini-App Dashboard 5 tab + Thẻ Preview giàu thông tin 2 tab + Bàn phím 8 nút
   - Web Control Center (Dark Glassmorphism, streaming upload 64 KB) + Cloudflare Quick Tunnel
-  - Kho Lưu Trữ Telegram Không Giới Hạn (/vault — cắt 45MB + kiểm tra SHA-256)
+  - Kho Lưu Trữ Telegram Không Giới Hạn (/vault — cắt 19MB / lưu thẳng file chat tới 2GB)
   - Gửi file không giới hạn qua curl -K - streaming + Local Bot API (TELEGRAM_API_BASE) + Auto-Fallback
   - Studio Media/Tài liệu (Sticker WebP/WebM, PDF nén/tách/gộp, DOCX->Podcast MP3, Speed/Rotate/Mute, FX)
   - Jukebox & Lyrics (/jukebox, /lyrics, /mixtape crossfade) + Tải hàng loạt từ file .txt
@@ -69,7 +69,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "COOKIES_FILE": "cookies.txt",
     "TG_LIMIT_MB": 0,
     "TELEGRAM_API_BASE": "https://api.telegram.org",
-    "VAULT_CHUNK_MB": 45.0,
+    "VAULT_CHUNK_MB": 19.0,
     "DOWNLOAD_TIMEOUT_SEC": 900,
     "PROGRESS_EDIT_INTERVAL_SEC": 2.5,
     "USE_ARIA2": True,
@@ -203,9 +203,9 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
     cfg["TELEGRAM_API_BASE"] = api_base or "https://api.telegram.org"
 
     try:
-        cfg["VAULT_CHUNK_MB"] = max(1.0, float(cfg.get("VAULT_CHUNK_MB") or 45.0))
+        cfg["VAULT_CHUNK_MB"] = max(1.0, float(cfg.get("VAULT_CHUNK_MB") or 19.0))
     except (ValueError, TypeError):
-        cfg["VAULT_CHUNK_MB"] = 45.0
+        cfg["VAULT_CHUNK_MB"] = 19.0
 
     cfg["DOWNLOAD_TIMEOUT_SEC"] = max(60, int(cfg.get("DOWNLOAD_TIMEOUT_SEC") or 900))
     cfg["PROGRESS_EDIT_INTERVAL_SEC"] = max(1.0, float(cfg.get("PROGRESS_EDIT_INTERVAL_SEC") or 2.5))
@@ -762,9 +762,11 @@ class TelegramClient:
         return (res.get("result") or {}).get("message_id") if (res and res.get("ok")) else None
 
     def _extract_file_id(self, res_obj: Dict[str, Any]) -> Optional[str]:
-        for key in ("document", "video", "audio", "animation"):
+        for key in ("document", "video", "audio", "animation", "voice", "video_note"):
             if isinstance(res_obj.get(key), dict):
                 return res_obj[key].get("file_id")
+        if isinstance(res_obj.get("photo"), list) and res_obj["photo"]:
+            return res_obj["photo"][-1].get("file_id")
         return None
 
     def _send_media_curl(self, endpoint: str, field: str, file_path: str,
@@ -999,6 +1001,36 @@ class TelegramClient:
         except Exception as e:
             return False, str(e)
 
+    def is_public_api(self) -> bool:
+        return self.api_base.rstrip("/") == "https://api.telegram.org"
+
+    def send_by_file_id(self, chat_id: int, kind: str, file_id: str,
+                        caption: str = "") -> Tuple[bool, str, Optional[str]]:
+        k = (kind or "document").strip().lower()
+        ep_map = {
+            "video": ("sendVideo", "video"),
+            "video_note": ("sendVideoNote", "video_note"),
+            "animation": ("sendAnimation", "animation"),
+            "audio": ("sendAudio", "audio"),
+            "voice": ("sendVoice", "voice"),
+            "photo": ("sendPhoto", "photo"),
+            "document": ("sendDocument", "document"),
+        }
+        endpoint, field = ep_map.get(k, ("sendDocument", "document"))
+        payload: Dict[str, Any] = {"chat_id": chat_id, field: file_id}
+        if caption and endpoint != "sendVideoNote":
+            payload["caption"] = caption[:1024]
+            payload["parse_mode"] = "HTML"
+        res = self._post(endpoint, json_data=payload, timeout=30)
+        if endpoint != "sendVideoNote" and payload.get("parse_mode") and self._is_parse_error(res):
+            payload.pop("parse_mode", None)
+            payload["caption"] = ui_mod.strip_html_tags(caption)[:1024]
+            res = self._post(endpoint, json_data=payload, timeout=30)
+        if res and res.get("ok"):
+            return True, "", self._extract_file_id(res.get("result") or {})
+        desc = str((res or {}).get("description") or f"{endpoint} thất bại")
+        return False, desc[:220], None
+
 
 # ============================ DOWNLOAD ENGINE ============================
 
@@ -1182,6 +1214,13 @@ def build_ytdlp_error_hint(url: str, err_text: str, has_cookies: bool) -> str:
     return ""
 
 
+def parse_vault_direct_kind(sha256: str) -> Optional[str]:
+    s = str(sha256 or "")
+    if s.startswith("tg-direct:"):
+        return s.split(":", 1)[1].strip() or "document"
+    return None
+
+
 class DownloadManager:
     def __init__(self, cfg: Dict[str, Any], tg: TelegramClient,
                  history: Optional[HistoryStore] = None,
@@ -1358,13 +1397,55 @@ class DownloadManager:
             self._upd(job, ok_html, reply_markup={"inline_keyboard": []})
         return dest
 
+    def _format_tg_download_err(self, err: str) -> str:
+        msg = ui_mod.esc(err)
+        if self.tg.is_too_large_error(err) and self.tg.is_public_api():
+            msg += (
+                "\n💡 Telegram Bot API công khai giới hạn tải file từ chat xuống VPS tối đa <b>20 MB</b> "
+                "(dùng Local Bot API <code>TELEGRAM_API_BASE</code> cho file tới 2 GB). "
+                "Riêng <b>♾️ Cất Vault</b> lưu trực tiếp file chat tới 2 GB không cần tải về VPS!"
+            )
+        return msg
+
+    def _store_tg_direct_in_vault(self, job: DownloadJob, file_id: str, display_name: str,
+                                  file_size: int = 0, tg_kind: str = "document") -> bool:
+        if self.db is None:
+            self._upd(job, "<b>❌ Kho Vault cần SQLite BotDB.</b>", reply_markup={"inline_keyboard": []})
+            return False
+        kind = (tg_kind or "document").strip().lower()
+        vid = self.db.add_vault_file(
+            job.chat_id, display_name, int(file_size or 0), f"tg-direct:{kind}", [file_id]
+        )
+        sz_txt = f"{file_size / (1024 * 1024):.1f} MB" if file_size and file_size > 0 else "Telegram Cloud"
+        self.tg.send_text(
+            job.chat_id,
+            f"<b>✅ ĐÃ CẤT VÀO KHO VAULT (#{vid})</b>\n"
+            + ui_mod.quote([
+                f"📦 <b>Tên:</b> {ui_mod.esc(display_name)}",
+                f"💾 Dung lượng: {ui_mod.code(sz_txt)} (Telegram Cloud gốc — tối đa 2 GB)",
+                f"⚡ Lưu thẳng bằng <code>file_id</code> — không cần tải về VPS!",
+            ]),
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "📤 Gửi lại chat", "callback_data": f"vsend:{vid}"},
+                        {"text": "💾 Tải về VPS", "callback_data": f"vget:{vid}"},
+                    ],
+                    [{"text": "🗑 Xóa Vault", "callback_data": f"vdel:{vid}"}],
+                ]
+            },
+        )
+        return True
+
     def _store_file_in_vault(self, job: DownloadJob, file_path: str, display_name: str) -> bool:
         if self.db is None:
             self._upd(job, "<b>❌ Kho Vault cần SQLite BotDB.</b>", reply_markup={"inline_keyboard": []})
             return False
         work_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"vlt_{job.job_id}")
         os.makedirs(work_dir, exist_ok=True)
-        chunk_mb = float(self.cfg.get("VAULT_CHUNK_MB") or 45.0)
+        chunk_mb = float(self.cfg.get("VAULT_CHUNK_MB") or 19.0)
+        if self.tg.is_public_api() and chunk_mb > 19.0:
+            chunk_mb = 19.0
         try:
             self._upd(job, f"<b>♾️ Đang cắt mảnh {chunk_mb:g} MB &amp; tính SHA-256...</b>", reply_markup=self._cancel_markup(job.job_id))
             digest, total_bytes, chunks = studio_mod.split_file_for_vault(file_path, work_dir, chunk_mb=chunk_mb)
@@ -1392,7 +1473,15 @@ class DownloadManager:
                     f"💾 Dung lượng: {ui_mod.code(f'{mb:.1f} MB')} ({len(chunk_ids)} mảnh)",
                     f"🔐 SHA-256: {ui_mod.code(digest[:16] + '...')}",
                 ]),
-                reply_markup={"inline_keyboard": [[{"text": "📥 Khôi phục về VPS", "callback_data": f"vget:{vid}"}, {"text": "🗑 Xóa Vault", "callback_data": f"vdel:{vid}"}]]},
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "📥 Khôi phục về VPS", "callback_data": f"vget:{vid}"},
+                            {"text": "📤 Gửi mảnh", "callback_data": f"vsend:{vid}"},
+                        ],
+                        [{"text": "🗑 Xóa Vault", "callback_data": f"vdel:{vid}"}],
+                    ]
+                },
             )
             return True
         finally:
@@ -2000,13 +2089,10 @@ class DownloadManager:
             tg_fid = job.extra.get("tg_file_id")
             if tg_fid:
                 fname = str(job.extra.get("name") or f"vault_file{job.extra.get('tg_ext', '')}")
-                in_fp = os.path.join(job_dir, sanitize_filename(fname))
-                ok, err = self.tg.download_tg_file(tg_fid, in_fp)
-                if not ok:
-                    self._upd(job, f"<b>❌ Tải file từ chat lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
-                    return
-                self._store_file_in_vault(job, in_fp, fname)
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                fsize = int(job.extra.get("file_size") or 0)
+                tg_kind = str(job.extra.get("tg_kind") or "document")
+                if self._store_tg_direct_in_vault(job, tg_fid, fname, file_size=fsize, tg_kind=tg_kind):
+                    self.tg.delete_message(job.chat_id, job.msg_id)
                 return
             # Từ URL web
             _, fmt_args = build_ytdlp_format("best")
@@ -2017,10 +2103,14 @@ class DownloadManager:
                 *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *tools_mod.build_turbo_ytdlp_args(self.cfg), *fmt_args,
                 "-o", os.path.join(job_dir, "%(title).60s.%(ext)s"), job.url,
             ]
-            rc, fps, _ = self._run_ytdlp_with_progress(job, cmd, "♾️ Tải để cất Vault")
+            rc, fps, logs = self._run_ytdlp_with_progress(job, cmd, "♾️ Tải để cất Vault")
             if job.cancelled or rc != 0 or not fps:
                 if not job.cancelled:
-                    self._upd(job, "<b>❌ Không tải được link để cất vào Vault.</b>", reply_markup={"inline_keyboard": []})
+                    errs = [l for l in logs if "ERROR:" in l] or logs[-2:]
+                    em = "\n".join(errs)[-350:]
+                    hint = build_ytdlp_error_hint(job.url, em, bool(self._cookies_args()))
+                    err_part = f"\n{ui_mod.code(em)}" if em else ""
+                    self._upd(job, f"<b>❌ Không tải được link để cất vào Vault.</b>{err_part}{hint}", reply_markup={"inline_keyboard": []})
                 return
             self._store_file_in_vault(job, fps[-1], os.path.basename(fps[-1]))
             self.tg.delete_message(job.chat_id, job.msg_id)
@@ -2039,13 +2129,41 @@ class DownloadManager:
         os.makedirs(job_dir, exist_ok=True)
         try:
             chunks_ids = entry.get("chunks") or []
+            direct_kind = parse_vault_direct_kind(entry.get("sha256") or "")
+            if direct_kind and chunks_ids:
+                vault_dir = os.path.join(self.cfg["SAVE_DIR"], "Vault")
+                os.makedirs(vault_dir, exist_ok=True)
+                dest = os.path.join(vault_dir, sanitize_filename(entry["name"]))
+                self._upd(job, f"<b>📥 Đang tải {ui_mod.esc(entry['name'])} từ Vault về VPS...</b>", reply_markup=self._cancel_markup(job.job_id))
+                ok, err = self.tg.download_tg_file(chunks_ids[0], dest)
+                if ok:
+                    sz = os.path.getsize(dest) / (1024 * 1024)
+                    self._upd(job, f"<b>✅ Đã tải từ Vault về VPS ({sz:.1f} MB)!</b>\n📂 {ui_mod.code(dest)}", reply_markup={"inline_keyboard": []})
+                elif self.tg.is_too_large_error(err):
+                    cap = f"♾️ <b>VAULT #{vid}:</b> {ui_mod.esc(entry['name'])}"
+                    ok_s, err_s, _ = self.tg.send_by_file_id(job.chat_id, direct_kind, chunks_ids[0], caption=cap)
+                    if not ok_s and direct_kind != "document":
+                        ok_s, err_s, _ = self.tg.send_by_file_id(job.chat_id, "document", chunks_ids[0], caption=cap)
+                    if ok_s:
+                        self._upd(
+                            job,
+                            "<b>⚠️ File vượt giới hạn tải xuống 20 MB của Telegram Bot API công khai</b> "
+                            "(cần Local Bot API <code>TELEGRAM_API_BASE</code> để lưu xuống ổ VPS).\n"
+                            "📤 Bot đã <b>gửi lại thẳng file gốc vào chat</b> giúp bạn!",
+                            reply_markup={"inline_keyboard": []},
+                        )
+                    else:
+                        self._upd(job, f"<b>❌ Không tải được về VPS và gửi lại chat cũng lỗi:</b> {ui_mod.esc(err_s)}", reply_markup={"inline_keyboard": []})
+                else:
+                    self._upd(job, f"<b>❌ Tải từ Vault thất bại:</b> {self._format_tg_download_err(err)}", reply_markup={"inline_keyboard": []})
+                return
             part_paths = []
             for idx, fid in enumerate(chunks_ids, 1):
                 self._upd(job, f"<b>📥 Đang tải mảnh {idx}/{len(chunks_ids)} từ Vault...</b>", reply_markup=self._cancel_markup(job.job_id))
                 pp = os.path.join(job_dir, f"part_{idx:03d}")
                 ok, err = self.tg.download_tg_file(fid, pp)
                 if not ok:
-                    self._upd(job, f"<b>❌ Tải mảnh {idx} thất bại:</b> {ui_mod.esc(err)}\n💡 Bot API chuẩn giới hạn getFile; dùng Local Bot API Server (<code>TELEGRAM_API_BASE</code>) để tải mảnh lớn tự động.", reply_markup={"inline_keyboard": []})
+                    self._upd(job, f"<b>❌ Tải mảnh {idx} thất bại:</b> {self._format_tg_download_err(err)}", reply_markup={"inline_keyboard": []})
                     return
                 part_paths.append(pp)
             vault_dir = os.path.join(self.cfg["SAVE_DIR"], "Vault")
@@ -2075,7 +2193,7 @@ class DownloadManager:
                 src_fp = os.path.join(job_dir, f"tg_in{job.extra.get('tg_ext', '.mp3')}")
                 ok, err = self.tg.download_tg_file(tg_fid, src_fp)
                 if not ok:
-                    self._upd(job, f"<b>❌ Tải file từ chat lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
+                    self._upd(job, f"<b>❌ Tải file từ chat lỗi:</b> {self._format_tg_download_err(err)}", reply_markup={"inline_keyboard": []})
                     return
             else:
                 dl_url = job.url
@@ -2138,7 +2256,7 @@ class DownloadManager:
             self._upd(job, "<b>📥 Đang tải file từ chat...</b>", reply_markup=self._cancel_markup(job.job_id))
             ok, err = self.tg.download_tg_file(tg_fid, in_p)
             if not ok:
-                self._upd(job, f"<b>❌ Tải file lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
+                self._upd(job, f"<b>❌ Tải file lỗi:</b> {self._format_tg_download_err(err)}", reply_markup={"inline_keyboard": []})
                 return
             m = job.mode
             if m == "tg_stk_img":
@@ -2236,22 +2354,24 @@ class DownloadManager:
         os.makedirs(job_dir, exist_ok=True)
         try:
             fname = str(job.extra.get("name") or "document.pdf")
+            if job.mode == "doc_vlt":
+                fsize = int(job.extra.get("file_size") or 0)
+                tg_kind = str(job.extra.get("tg_kind") or "document")
+                if self._store_tg_direct_in_vault(job, tg_fid, fname, file_size=fsize, tg_kind=tg_kind):
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                return
             ext = os.path.splitext(fname)[1].lower() or ".pdf"
             base = sanitize_filename(os.path.splitext(fname)[0])
             in_fp = os.path.join(job_dir, f"{base}{ext}")
             self._upd(job, f"<b>📥 Đang tải {ui_mod.esc(fname)}...</b>", reply_markup=self._cancel_markup(job.job_id))
             ok, err = self.tg.download_tg_file(tg_fid, in_fp)
             if not ok:
-                self._upd(job, f"<b>❌ Tải file lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
+                self._upd(job, f"<b>❌ Tải file lỗi:</b> {self._format_tg_download_err(err)}", reply_markup={"inline_keyboard": []})
                 return
 
             m = job.mode
             if m == "doc_sav":
                 self._save_to_device(job, in_fp, title=base, is_doc=True)
-                return
-            if m == "doc_vlt":
-                if self._store_file_in_vault(job, in_fp, fname):
-                    self.tg.delete_message(job.chat_id, job.msg_id)
                 return
             if m == "doc_cmp":
                 out_pdf = os.path.join(job_dir, f"{base}_compressed.pdf")
@@ -2385,7 +2505,7 @@ class DownloadManager:
             self._upd(job, "<b>🎙 AI đang nghe &amp; chép lời...</b>", reply_markup=self._cancel_markup(job.job_id))
             ok, err = self.tg.download_tg_file(job.extra["tg_file_id"], in_p)
             if not ok:
-                self._upd(job, f"<b>❌ Tải audio lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
+                self._upd(job, f"<b>❌ Tải audio lỗi:</b> {self._format_tg_download_err(err)}", reply_markup={"inline_keyboard": []})
                 return
             ok_t, text = ai_mod.transcribe_audio(self.cfg, in_p)
             if not ok_t:
@@ -2483,7 +2603,7 @@ def extract_tg_media(msg: dict, check_reply: bool = True) -> Optional[Dict[str, 
             obj = m.get(field)
             if isinstance(obj, dict):
                 fn = obj.get("file_name") or obj.get("title") or f"{field}{def_ext}"
-                return {"file_id": obj["file_id"], "file_size": int(obj.get("file_size") or 0), "ext": os.path.splitext(fn)[1] or def_ext, "title": obj.get("title") or os.path.splitext(fn)[0], "is_video": is_vid}
+                return {"file_id": obj["file_id"], "file_size": int(obj.get("file_size") or 0), "ext": os.path.splitext(fn)[1] or def_ext, "title": obj.get("title") or os.path.splitext(fn)[0], "is_video": is_vid, "kind": field}
         doc = m.get("document")
         if isinstance(doc, dict):
             mime, fn = (doc.get("mime_type") or "").lower(), (doc.get("file_name") or "")
@@ -2491,9 +2611,9 @@ def extract_tg_media(msg: dict, check_reply: bool = True) -> Optional[Dict[str, 
             if low == "cookies.txt":
                 continue
             if mime.startswith("video/") or low.endswith((".mp4", ".mkv", ".mov", ".webm", ".avi")):
-                return {"file_id": doc["file_id"], "file_size": int(doc.get("file_size") or 0), "ext": os.path.splitext(fn)[1] or ".mp4", "title": os.path.splitext(fn)[0] or "video", "is_video": True}
+                return {"file_id": doc["file_id"], "file_size": int(doc.get("file_size") or 0), "ext": os.path.splitext(fn)[1] or ".mp4", "title": os.path.splitext(fn)[0] or "video", "is_video": True, "kind": "document"}
             if mime.startswith("audio/") or low.endswith((".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus")):
-                return {"file_id": doc["file_id"], "file_size": int(doc.get("file_size") or 0), "ext": os.path.splitext(fn)[1] or ".mp3", "title": os.path.splitext(fn)[0] or "audio", "is_video": False}
+                return {"file_id": doc["file_id"], "file_size": int(doc.get("file_size") or 0), "ext": os.path.splitext(fn)[1] or ".mp3", "title": os.path.splitext(fn)[0] or "audio", "is_video": False, "kind": "document"}
     return None
 
 
@@ -2507,7 +2627,43 @@ def extract_tg_doc(msg: dict, check_reply: bool = True) -> Optional[Dict[str, An
             if low == "cookies.txt":
                 continue
             if low.endswith((".pdf", ".docx", ".txt", ".md")):
-                return {"file_id": doc["file_id"], "file_size": int(doc.get("file_size") or 0), "name": fn, "is_pdf": low.endswith(".pdf"), "is_txt": low.endswith(".txt")}
+                return {"file_id": doc["file_id"], "file_size": int(doc.get("file_size") or 0), "name": fn, "is_pdf": low.endswith(".pdf"), "is_txt": low.endswith(".txt"), "kind": "document"}
+    return None
+
+
+def extract_any_tg_vault_item(msg: dict, check_reply: bool = True) -> Optional[Dict[str, Any]]:
+    targets = [msg] + ([msg["reply_to_message"]] if check_reply and isinstance(msg.get("reply_to_message"), dict) else [])
+    for m in targets:
+        for field, def_ext in (("video", ".mp4"), ("video_note", ".mp4"), ("animation", ".mp4"), ("audio", ".mp3"), ("voice", ".ogg")):
+            obj = m.get(field)
+            if isinstance(obj, dict) and obj.get("file_id"):
+                fn = obj.get("file_name") or obj.get("title") or f"{field}_{int(time.time())}{def_ext}"
+                return {
+                    "file_id": obj["file_id"],
+                    "file_size": int(obj.get("file_size") or 0),
+                    "tg_kind": field,
+                    "name": str(fn),
+                }
+        doc = m.get("document")
+        if isinstance(doc, dict) and doc.get("file_id"):
+            fn = str(doc.get("file_name") or f"document_{int(time.time())}")
+            if fn.lower() == "cookies.txt":
+                continue
+            return {
+                "file_id": doc["file_id"],
+                "file_size": int(doc.get("file_size") or 0),
+                "tg_kind": "document",
+                "name": fn,
+            }
+        if isinstance(m.get("photo"), list) and m["photo"]:
+            best = m["photo"][-1]
+            if best.get("file_id"):
+                return {
+                    "file_id": best["file_id"],
+                    "file_size": int(best.get("file_size") or 0),
+                    "tg_kind": "photo",
+                    "name": f"photo_{int(time.time())}.jpg",
+                }
     return None
 
 
@@ -2626,12 +2782,34 @@ def build_history_view(chat_id: int, history: HistoryStore, pending: Dict[str, s
 def build_vault_view(chat_id: int, db: db_mod.BotDB) -> Tuple[str, dict]:
     items = db.list_vault_files(chat_id, limit=15)
     if not items:
-        return "<b>♾️ KHO TELEGRAM VAULT TRỐNG</b>\n" + ui_mod.quote(["Bấm <b>♾️ Cất Vault</b> khi dán link hoặc gửi file để lưu vĩnh viễn không giới hạn (tự cắt mảnh 45MB + kiểm tra SHA-256)."]), {"inline_keyboard": []}
+        return (
+            "<b>♾️ KHO TELEGRAM VAULT TRỐNG</b>\n"
+            + ui_mod.quote([
+                "Bấm <b>♾️ Cất Vault</b> khi dán link hoặc gửi file (ảnh, video, audio, zip, PDF...) "
+                "để lưu vĩnh viễn: <b>lưu thẳng file chat tới 2GB</b> (không cần tải về VPS) + "
+                "<b>tự cắt mảnh 19MB</b> kèm SHA-256 cho link web."
+            ]),
+            {"inline_keyboard": []},
+        )
     lines, rows = [], []
     for it in items:
-        mb = it["total_bytes"] / (1024 * 1024)
-        lines.append(f"• <b>#{it['id']} {ui_mod.esc(it['name'][:40])}</b> — {ui_mod.code(f'{mb:.1f} MB')} ({it['chunk_count']} mảnh)")
-        rows.append([{"text": f"📥 Khôi phục #{it['id']}", "callback_data": f"vget:{it['id']}"}, {"text": f"🗑 Xóa #{it['id']}", "callback_data": f"vdel:{it['id']}"}])
+        mb = (it.get("total_bytes") or 0) / (1024 * 1024)
+        sz_str = f"{mb:.1f} MB" if (it.get("total_bytes") or 0) > 0 else "TG Cloud"
+        direct_kind = parse_vault_direct_kind(it.get("sha256") or "")
+        tag = f"TG {direct_kind}" if direct_kind else f"{it['chunk_count']} mảnh"
+        lines.append(f"• <b>#{it['id']} {ui_mod.esc(it['name'][:40])}</b> — {ui_mod.code(sz_str)} ({tag})")
+        if direct_kind:
+            rows.append([
+                {"text": f"📤 Gửi #{it['id']}", "callback_data": f"vsend:{it['id']}"},
+                {"text": f"💾 VPS #{it['id']}", "callback_data": f"vget:{it['id']}"},
+                {"text": f"🗑 #{it['id']}", "callback_data": f"vdel:{it['id']}"},
+            ])
+        else:
+            rows.append([
+                {"text": f"📥 VPS #{it['id']}", "callback_data": f"vget:{it['id']}"},
+                {"text": f"📤 Mảnh #{it['id']}", "callback_data": f"vsend:{it['id']}"},
+                {"text": f"🗑 #{it['id']}", "callback_data": f"vdel:{it['id']}"},
+            ])
     rows.append([{"text": "❌ Đóng", "callback_data": "dismiss:0"}])
     return "<b>♾️ KHO LƯU TRỮ TELEGRAM VAULT</b>\n" + ui_mod.quote(lines), {"inline_keyboard": rows}
 
@@ -3262,6 +3440,30 @@ def main() -> None:
                     elif act == "vget":
                         tg.answer_callback(cb_id, "Đang khôi phục...")
                         dm.enqueue(chat_id, "vault://get", mode="vault_get", extra={"vid": int(arg1)})
+                    elif act == "vsend":
+                        entry = db.get_vault_file(int(arg1), chat_id=chat_id)
+                        if not entry:
+                            tg.answer_callback(cb_id, "Không tìm thấy file Vault.")
+                        else:
+                            tg.answer_callback(cb_id, "Đang gửi lại chat...")
+                            def _resend_vault(ent=entry):
+                                c_ids = ent.get("chunks") or []
+                                d_kind = parse_vault_direct_kind(ent.get("sha256") or "")
+                                if d_kind and c_ids:
+                                    cap = f"♾️ <b>VAULT #{ent['id']}:</b> {ui_mod.esc(ent['name'])}"
+                                    ok_s, err_s, _ = tg.send_by_file_id(chat_id, d_kind, c_ids[0], caption=cap)
+                                    if not ok_s and d_kind != "document":
+                                        ok_s, err_s, _ = tg.send_by_file_id(chat_id, "document", c_ids[0], caption=cap)
+                                    if not ok_s:
+                                        tg.send_text(chat_id, f"<b>❌ Gửi lại từ Vault lỗi:</b> {ui_mod.esc(err_s)}")
+                                else:
+                                    for idx_c, fid_c in enumerate(c_ids, 1):
+                                        cap_c = f"♾️ <b>VAULT #{ent['id']}</b> {ui_mod.esc(ent['name'])} [{idx_c}/{len(c_ids)}]"
+                                        ok_c, err_c, _ = tg.send_by_file_id(chat_id, "document", fid_c, caption=cap_c)
+                                        if not ok_c:
+                                            tg.send_text(chat_id, f"<b>❌ Gửi mảnh {idx_c} lỗi:</b> {ui_mod.esc(err_c)}")
+                                            break
+                            threading.Thread(target=_resend_vault, daemon=True).start()
                     elif act == "vdel":
                         db.delete_vault_file(int(arg1), chat_id=chat_id)
                         tg.answer_callback(cb_id, "Đã xóa khỏi Vault!")
@@ -3308,7 +3510,7 @@ def main() -> None:
                         elif b_act == "restart":
                             _, res_m = remote_mod.restart_managed_bot(b_name)
                             tg.send_text(chat_id, ui_mod.esc(res_m))
-                    elif act in ("img_ocr", "img_qr", "img_stk", "img_pdf", "img_ai"):
+                    elif act in ("img_ocr", "img_qr", "img_stk", "img_pdf", "img_ai", "img_vlt"):
                         with state_lock:
                             info = media_pending.pop(arg1, None)
                         if not info:
@@ -3321,6 +3523,17 @@ def main() -> None:
                             threading.Thread(target=_do_qr_decode, args=(chat_id, info["file_id"], info["ext"], msg_id), daemon=True).start()
                         elif act == "img_stk":
                             dm.enqueue(chat_id, "tg://img", mode="tg_stk_img", msg_id=msg_id, extra={"tg_file_id": info["file_id"], "tg_ext": info["ext"]})
+                        elif act == "img_vlt":
+                            dm.enqueue(
+                                chat_id, "tg://img", mode="vault_put", msg_id=msg_id,
+                                extra={
+                                    "tg_file_id": info["file_id"],
+                                    "tg_ext": info["ext"],
+                                    "file_size": info.get("file_size", 0),
+                                    "tg_kind": "photo",
+                                    "name": f"photo_{int(time.time())}{info['ext']}",
+                                },
+                            )
                         elif act == "img_pdf":
                             fp = os.path.join(cfg["TMP_DIR_ABS"], f"pdfq_{chat_id}_{int(time.time()*1000)}{info['ext']}")
                             if tg.download_tg_file(info["file_id"], fp)[0]:
@@ -3346,7 +3559,15 @@ def main() -> None:
                             tg.send_text(chat_id, "✂️ Nhập khoảng trang cần tách (vd: <code>1-5</code> hoặc <code>1,3,7</code>):")
                         else:
                             tg.answer_callback(cb_id, "Đang xử lý...")
-                            dm.enqueue(chat_id, "tg://doc", mode=act, msg_id=msg_id, extra={"tg_file_id": dinfo["file_id"], "name": dinfo["name"]})
+                            dm.enqueue(
+                                chat_id, "tg://doc", mode=act, msg_id=msg_id,
+                                extra={
+                                    "tg_file_id": dinfo["file_id"],
+                                    "name": dinfo["name"],
+                                    "file_size": dinfo.get("file_size", 0),
+                                    "tg_kind": dinfo.get("kind", "document"),
+                                },
+                            )
                     elif act.startswith("m_"):
                         with state_lock:
                             minfo = media_pending.pop(arg1, None)
@@ -3355,7 +3576,17 @@ def main() -> None:
                             continue
                         mmap = {"m_tomp3": "tg_tomp3", "m_nen": "tg_compress", "m_gif": "tg_togif", "m_stk": "tg_stk_vid", "m_spd": "tg_speed", "m_rot": "tg_rotate", "m_mute": "tg_mute", "m_stt": "ai_stt", "m_vlt": "vault_put", "m_bass": "fx_bass", "m_slowed": "fx_slowed", "m_nc": "fx_nightcore", "m_8d": "fx_8d", "m_ring": "fx_ringtone"}
                         tg.answer_callback(cb_id, "Bắt đầu!")
-                        dm.enqueue(chat_id, "tg://file", mode=mmap.get(act, "tg_tomp3"), msg_id=msg_id, extra={"tg_file_id": minfo["file_id"], "tg_ext": minfo["ext"], "title": minfo["title"], "name": minfo["title"] + minfo["ext"]})
+                        dm.enqueue(
+                            chat_id, "tg://file", mode=mmap.get(act, "tg_tomp3"), msg_id=msg_id,
+                            extra={
+                                "tg_file_id": minfo["file_id"],
+                                "tg_ext": minfo["ext"],
+                                "title": minfo["title"],
+                                "name": minfo["title"] + minfo["ext"],
+                                "file_size": minfo.get("file_size", 0),
+                                "tg_kind": minfo.get("kind") or ("video" if minfo.get("is_video") else "audio"),
+                            },
+                        )
                     elif act == "srch":
                         with state_lock:
                             url = pending.get(arg1)
@@ -3434,6 +3665,32 @@ def main() -> None:
                             k = next_key()
                             media_pending[k] = med_att
                         tg.send_text(chat_id, f"<b>🎛 STUDIO MEDIA:</b> {ui_mod.esc(med_att['title'][:45])}", reply_markup=ui_mod.build_tg_media_keyboard(k, is_video=med_att["is_video"]))
+                        continue
+                    if isinstance(doc_raw, dict) and doc_raw.get("file_id") and (doc_raw.get("file_name") or "").lower() != "cookies.txt":
+                        fn_raw = str(doc_raw.get("file_name") or f"file_{int(time.time())}")
+                        with state_lock:
+                            k = next_key()
+                            media_pending[k] = {
+                                "file_id": doc_raw["file_id"],
+                                "file_size": int(doc_raw.get("file_size") or 0),
+                                "name": fn_raw,
+                                "kind": "document",
+                                "is_pdf": False,
+                                "is_txt": False,
+                            }
+                        tg.send_text(
+                            chat_id,
+                            f"<b>📦 FILE ĐÍNH KÈM:</b> {ui_mod.esc(fn_raw[:60])}\n<i>Chọn lưu về VPS hoặc cất thẳng vào Vault (không giới hạn 20 MB):</i>",
+                            reply_markup={
+                                "inline_keyboard": [
+                                    [
+                                        {"text": "💾 Lưu vào VPS", "callback_data": f"doc_sav:{k}"},
+                                        {"text": "♾️ Cất Vault", "callback_data": f"doc_vlt:{k}"},
+                                    ],
+                                    [{"text": "❌ Đóng", "callback_data": f"dismiss:{k}"}],
+                                ]
+                            },
+                        )
                         continue
                     continue
 
@@ -3559,8 +3816,24 @@ def main() -> None:
                 elif cmd in ("/panel", "/web"):
                     threading.Thread(target=start_web_panel, args=(chat_id, cmd == "/panel"), daemon=True).start()
                 elif cmd == "/vault":
-                    txt, kb = build_vault_view(chat_id, db)
-                    tg.send_text(chat_id, txt, reply_markup=kb)
+                    v_urls = extract_urls(arg) or extract_urls(reply_text)
+                    v_item = extract_any_tg_vault_item(msg, check_reply=True)
+                    if v_urls:
+                        dm.enqueue(chat_id, v_urls[0], mode="vault_put")
+                    elif v_item:
+                        v_name = arg.strip() if arg.strip() else v_item["name"]
+                        dm.enqueue(
+                            chat_id, "tg://vault", mode="vault_put",
+                            extra={
+                                "tg_file_id": v_item["file_id"],
+                                "file_size": v_item.get("file_size", 0),
+                                "tg_kind": v_item.get("tg_kind", "document"),
+                                "name": v_name,
+                            },
+                        )
+                    else:
+                        txt, kb = build_vault_view(chat_id, db)
+                        tg.send_text(chat_id, txt, reply_markup=kb)
                 elif cmd == "/jukebox":
                     txt, kb = build_jukebox_view(chat_id, db)
                     tg.send_text(chat_id, txt, reply_markup=kb)

@@ -51,7 +51,7 @@ sudo journalctl -u bot-video -f
   {
     "TG_LIMIT_MB": 0,
     "TELEGRAM_API_BASE": "http://127.0.0.1:8081",
-    "VAULT_CHUNK_MB": 45
+    "VAULT_CHUNK_MB": 19
   }
   ```
   Cũng có thể truyền qua biến môi trường `TG_LIMIT_MB` và `TELEGRAM_API_BASE`.
@@ -60,7 +60,7 @@ sudo journalctl -u bot-video -f
 
 - **Giao diện Telegram**: Rich HTML UI, Dashboard 5 tab (`Media | Studio | Đời sống | VPS/Web | Tự động`), Rich Link Preview 2 tab, bàn phím 8 nút (`🖥 Điều khiển VPS`, `📂 File & Web`, ...).
 - **Media & Document Studio** ([`studio_mod.py`](studio_mod.py), [`ai_mod.py`](ai_mod.py)): `yt-dlp`, `aria2c` 16 luồng, Spotify oEmbed/OpenGraph, SponsorBlock, Sticker WebP/WebM, nén/tách/gộp PDF, DOCX/PDF → Podcast MP3, OCR Tiếng Việt, QR Studio, TTS, AI Gemini/Groq (text, vision, Whisper, Agent).
-- **Kho Telegram Vault (`/vault`)**: tự cắt mảnh theo `VAULT_CHUNK_MB` (mặc định `45 MB`) + kiểm tra toàn vẹn SHA-256 khi khôi phục.
+- **Kho Telegram Vault (`/vault`)**: lưu thẳng file từ chat Telegram qua `file_id` (tới `2 GB`, không cần tải về VPS) và tự cắt mảnh theo `VAULT_CHUNK_MB` (mặc định `19 MB` trên public Bot API để khôi phục về VPS được) + kiểm tra toàn vẹn SHA-256 cho link web.
 - **Trợ lý cá nhân & SQLite** ([`life_mod.py`](life_mod.py), [`db_mod.py`](db_mod.py)): Chi tiêu tự nhiên (`35k cafe`, `+2tr lương`), ghi chú, nhắc việc, thời tiết, tỷ giá/crypto, bản tin sáng `07:00`, Jukebox/Lyrics/Mixtape.
 - **Quản trị VPS & Web Control Center** ([`remote_mod.py`](remote_mod.py), [`web_mod.py`](web_mod.py)):
   - `/vps` (giữ alias `/phone`): xem CPU/Load Average, RAM/Swap, ổ đĩa `/`, IP VPS, Uptime và trạng thái toàn bộ công cụ.

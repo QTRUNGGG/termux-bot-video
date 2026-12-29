@@ -164,7 +164,7 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
                 f"• {code('/tim <từ khóa>')} • {code('/nhac <tên bài>')}",
                 f"• {code('/cat 0:15 0:45 link')} • {code('/gif link')} • {code('/sub link')}",
                 f"• {code('/jukebox')} • {code('/lyrics <tên>')} • {code('/mixtape')}",
-                f"• {code('/vault')} — kho lưu trữ Telegram vô hạn (cắt 45MB + SHA-256)",
+                f"• {code('/vault')} — kho lưu trữ Telegram vô hạn (lưu thẳng file chat tới 2GB &amp; cắt 19MB + SHA-256 cho link)",
             ])
         )
         action_rows = [
@@ -634,6 +634,9 @@ def build_tg_image_keyboard(key: str) -> dict:
             ],
             [
                 {"text": "🤖 Hỏi AI ảnh", "callback_data": f"img_ai:{key}"},
+                {"text": "♾️ Cất Vault", "callback_data": f"img_vlt:{key}"},
+            ],
+            [
                 {"text": "❌ Đóng", "callback_data": f"dismiss:{key}"},
             ],
         ]
