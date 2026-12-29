@@ -1,0 +1,10 @@
+requests
+yt-dlp
+psutil
+edge-tts
+gTTS
+segno
+pypdf
+Pillow
+gallery-dl
+python-docx

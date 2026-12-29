@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ui_mod.py — Giao diện HTML Mini-App Dashboard, Rich Media Card & Bàn phím v5 GOD-MODE.
+ui_mod.py — Giao diện HTML Mini-App Dashboard, Rich Media Card & Bàn phím VPS Super-Bot v5.
 Tất cả nội dung người dùng đều đi qua esc() để chống lỗi parse HTML trên Telegram.
 """
 
@@ -15,8 +15,9 @@ BTN_MEDIA = "🎬 Tải & Tìm"
 BTN_STUDIO = "🎛 Studio & AI"
 BTN_LIFE = "💰 Chi tiêu & Note"
 BTN_UTILS = "🌐 Tiện ích"
-BTN_FILES = "📂 File & Web LAN"
-BTN_PHONE = "📱 Điều khiển máy"
+BTN_FILES = "📂 File & Web"
+BTN_PHONE = "🖥 Điều khiển VPS"
+BTN_VPS = BTN_PHONE
 BTN_BOTS = "🤖 Quản lý Bot"
 BTN_DASH = "📊 Dashboard"
 
@@ -28,17 +29,16 @@ BOT_COMMANDS: List[Dict[str, str]] = [
     {"command": "spotify", "description": "Tải nhạc MP3 + bìa gốc từ Spotify"},
     {"command": "tim", "description": "Tìm & chọn Top 5 video YouTube"},
     {"command": "nhac", "description": "Tìm & tải thẳng nhạc MP3 theo tên"},
-    {"command": "panel", "description": "Mở Web Control Center + Link 4G"},
+    {"command": "panel", "description": "Mở Web Control Center + Link Tunnel"},
     {"command": "vault", "description": "Kho lưu trữ Telegram không giới hạn"},
-    {"command": "sentry", "description": "Bật/tắt Mắt Thần Chống Trộm"},
     {"command": "jukebox", "description": "Playlist cá nhân, Lyrics & Mixtape"},
     {"command": "chi", "description": "Ghi chi tiêu (/chi 35k cafe)"},
     {"command": "thoitiet", "description": "Xem thời tiết & bản tin sáng"},
     {"command": "ocr", "description": "Reply ảnh -> bóc chữ Tiếng Việt"},
     {"command": "ai", "description": "Hỏi đáp & Agent tự hành (Gemini/Groq)"},
-    {"command": "bots", "description": "Quản lý & xem log các bot khác"},
-    {"command": "phone", "description": "Giám sát Pin, RAM, IP & phần cứng"},
-    {"command": "status", "description": "Xem trạng thái Siêu Bot v5"},
+    {"command": "bots", "description": "Quản lý bot Python & systemd service"},
+    {"command": "vps", "description": "Giám sát CPU, RAM/Swap, ổ đĩa & công cụ"},
+    {"command": "status", "description": "Xem trạng thái Siêu Bot VPS v5"},
 ]
 
 PLAYLIST_HINTS = ("list=", "/playlist", "/sets/", "/album/")
@@ -116,7 +116,7 @@ def build_main_reply_keyboard() -> dict:
         "keyboard": [
             [{"text": BTN_MEDIA}, {"text": BTN_STUDIO}],
             [{"text": BTN_LIFE}, {"text": BTN_UTILS}],
-            [{"text": BTN_FILES}, {"text": BTN_PHONE}],
+            [{"text": BTN_FILES}, {"text": BTN_VPS}],
             [{"text": BTN_BOTS}, {"text": BTN_DASH}],
         ],
         "resize_keyboard": True,
@@ -136,7 +136,7 @@ def _dash_tab_row(active: str) -> List[dict]:
         ("media", "Media"),
         ("studio", "Studio"),
         ("life", "Đời sống"),
-        ("hw", "Máy/Web"),
+        ("vps", "VPS/Web"),
         ("auto", "Tự động"),
     ]
     return [
@@ -147,14 +147,15 @@ def _dash_tab_row(active: str) -> List[dict]:
 
 def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
     """Dashboard 1 tin nhắn nhiều Tab chuyển mượt như Mini-App."""
-    t = tab if tab in ("media", "studio", "life", "hw", "auto") else "media"
+    t_raw = "vps" if tab == "hw" else tab
+    t = t_raw if t_raw in ("media", "studio", "life", "vps", "auto") else "media"
     locked = bool(ctx.get("locked"))
     ai_lbl = esc(ctx.get("ai_label") or "Chưa cắm key")
     city = esc(ctx.get("city") or "Hà Nội")
 
     if t == "media":
         text = (
-            "<b>🎬 SIÊU BOT TERMUX v5 — TAB MEDIA</b>\n"
+            "<b>🎬 SIÊU BOT VPS v5 — TAB MEDIA</b>\n"
             + quote([
                 "• Dán link bất kỳ (YT, TikTok, FB, IG, X, Spotify) → thẻ Preview 2 tab",
                 f"• {code('/tai')} • {code('/v720')} • {code('/v480')} • {code('/small')} • {code('/mp3')}",
@@ -178,7 +179,7 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
         ]
     elif t == "studio":
         text = (
-            "<b>🎛 SIÊU BOT TERMUX v5 — STUDIO &amp; AI</b>\n"
+            "<b>🎛 SIÊU BOT VPS v5 — STUDIO &amp; AI</b>\n"
             + quote([
                 "• Gửi thẳng <b>Ảnh / Video / Audio / PDF / DOCX / .txt</b> vào chat → tự bung menu Studio!",
                 f"• Âm thanh FX: {code('/bass')} {code('/slowed')} {code('/nightcore')} {code('/fx8d')} {code('/nhacchuong')}",
@@ -200,7 +201,7 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
         ]
     elif t == "life":
         text = (
-            "<b>💰 SIÊU BOT TERMUX v5 — ĐỜI SỐNG &amp; TIỆN ÍCH</b>\n"
+            "<b>💰 SIÊU BOT VPS v5 — ĐỜI SỐNG &amp; TIỆN ÍCH</b>\n"
             + quote([
                 "• Nhắn tự nhiên: <b>35k cafe</b>, <b>-120k xăng</b>, <b>+2tr lương</b> → tự ghi sổ!",
                 f"• Chi tiêu: {code('/chi')} • {code('/thu')} • {code('/thongke')}",
@@ -220,23 +221,22 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
                 {"text": "📝 Ghi chú", "callback_data": "ui:notes"},
             ],
         ]
-    elif t == "hw":
+    elif t == "vps":
         lock_state = "🔒 Đã khóa (An toàn)" if locked else "⚠️ Chưa /lock (Bị chặn)"
         text = (
-            "<b>📱 SIÊU BOT TERMUX v5 — MÁY, WEB &amp; BOT</b>\n"
+            "<b>🖥 SIÊU BOT VPS v5 — VPS, WEB &amp; BOT</b>\n"
             + quote([
-                f"• Bảo mật phần cứng: <b>{lock_state}</b>",
-                f"• Web Control Center + 4G Tunnel: {code('/panel')} • LAN Wi-Fi: {code('/web')}",
-                f"• Chống trộm Mắt Thần: {code('/sentry on|off')} (rút sạc/rung → chụp + GPS + mic)",
-                f"• Phần cứng: {code('/cam')} • {code('/mic 10')} • {code('/gps')} • {code('/sms')}",
-                f"• Remote: {code('/clip')} • {code('/setclip')} • {code('/speak')} • {code('/torch')} • {code('/findphone')}",
-                f"• Hệ thống: {code('/bots')} • {code('/speedtest')} • {code('/lan')} • {code('/cmd')} • {code('/macro')}",
+                f"• Bảo mật hệ thống: <b>{lock_state}</b>",
+                f"• Web Control Center + Tunnel: {code('/panel')} • Trực tiếp: {code('/web')}",
+                f"• Giám sát VPS: {code('/vps')} (CPU/Load, RAM/Swap, ổ đĩa /, IP, công cụ)",
+                f"• Bot song song: {code('/bots')} (custom systemd service &amp; script Python)",
+                f"• Hệ thống: {code('/speedtest')} • {code('/cmd')} • {code('/macro')}",
             ])
         )
         action_rows = [
             [
-                {"text": "🌐 Mở Web Panel (4G)", "callback_data": "ui:panel"},
-                {"text": "🛡 Bật/Tắt Sentry", "callback_data": "tog:sentry"},
+                {"text": "🌐 Mở Web Panel", "callback_data": "ui:panel"},
+                {"text": "🖥 Giám sát VPS", "callback_data": "ui:vps"},
             ],
             [
                 {"text": "🤖 Quản lý Bot", "callback_data": "ui:bots"},
@@ -250,34 +250,26 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
             return "✅" if toggles.get(k) else "⚪"
 
         text = (
-            "<b>⚙️ SIÊU BOT TERMUX v5 — BẢNG CÔNG TẮC TỰ ĐỘNG</b>\n"
+            "<b>⚙️ SIÊU BOT VPS v5 — BẢNG CÔNG TẮC TỰ ĐỘNG</b>\n"
             + quote([
-                f"• Turbo đa luồng yt-dlp (8x): <b>{'BẬT' if toggles.get('turbo') else 'TẮT'}</b>",
+                f"• Turbo đa luồng yt-dlp (4x): <b>{'BẬT' if toggles.get('turbo') else 'TẮT'}</b>",
                 f"• SponsorBlock cắt quảng cáo YT: <b>{'BẬT' if toggles.get('sponsor') else 'TẮT'}</b>",
                 f"• Thẻ Preview ảnh bìa khi dán link: <b>{'BẬT' if toggles.get('preview') else 'TẮT'}</b>",
                 f"• Chat AI tự do (Agent): <b>{'BẬT' if toggles.get('ai_chat') else 'TẮT'}</b>",
-                f"• Cảnh báo Pin (95% / 15%): <b>{'BẬT' if toggles.get('bat_alert') else 'TẮT'}</b>",
-                f"• Tự chuyển tiếp SMS OTP: <b>{'BẬT' if toggles.get('otp_fwd') else 'TẮT'}</b>",
                 f"• Bản tin sáng 07:00: <b>{'BẬT' if toggles.get('briefing') else 'TẮT'}</b>",
-                f"• Mắt Thần Chống Trộm (Sentry): <b>{'BẬT' if toggles.get('sentry') else 'TẮT'}</b>",
                 f"• Khóa truy cập Admin: <b>{'🔒 ĐÃ KHÓA' if locked else '🔓 ĐANG MỞ'}</b>",
             ])
             + "\n<i>👇 Bấm công tắc bên dưới để bật/tắt ngay (tự lưu config):</i>"
         )
         action_rows = [
             [
-                {"text": f"{_st('turbo')} Turbo 8x", "callback_data": "tog:turbo"},
+                {"text": f"{_st('turbo')} Turbo 4x", "callback_data": "tog:turbo"},
                 {"text": f"{_st('sponsor')} Sponsor", "callback_data": "tog:sponsor"},
                 {"text": f"{_st('preview')} Preview", "callback_data": "tog:preview"},
             ],
             [
                 {"text": f"{_st('ai_chat')} AI tự do", "callback_data": "tog:ai_chat"},
-                {"text": f"{_st('bat_alert')} Pin 95/15", "callback_data": "tog:bat_alert"},
-                {"text": f"{_st('otp_fwd')} OTP SMS", "callback_data": "tog:otp_fwd"},
-            ],
-            [
                 {"text": f"{_st('briefing')} Tin 07:00", "callback_data": "tog:briefing"},
-                {"text": f"{_st('sentry')} Sentry", "callback_data": "tog:sentry"},
                 {"text": "🔓 Mở khóa" if locked else "🔒 Khóa Bot", "callback_data": "tog:lock"},
             ],
         ]
@@ -422,11 +414,11 @@ def render_files_lan_hub(save_dir: str, web_active_url: Optional[str] = None) ->
     web_btn = (
         {"text": "🛑 Tắt Web Server", "callback_data": "web:stop"}
         if web_active_url
-        else {"text": "🌐 Mở Web Panel (4G)", "callback_data": "ui:panel"}
+        else {"text": "🌐 Mở Web Panel", "callback_data": "ui:panel"}
     )
     kb = {
         "inline_keyboard": [
-            [web_btn, {"text": "📶 Web LAN Wi-Fi", "callback_data": "ui:web"}],
+            [web_btn, {"text": "🌐 Web trực tiếp", "callback_data": "ui:web"}],
             [
                 {"text": "📁 Tất cả", "callback_data": "fdir:ALL"},
                 {"text": "🎬 YouTube", "callback_data": "fdir:YouTube"},
@@ -435,7 +427,7 @@ def render_files_lan_hub(save_dir: str, web_active_url: Optional[str] = None) ->
             [
                 {"text": "🎵 Audio", "callback_data": "fdir:Audio"},
                 {"text": "📄 Docs", "callback_data": "fdir:Docs"},
-                {"text": "☁️ LAN", "callback_data": "fdir:LAN_Uploads"},
+                {"text": "☁️ Uploads", "callback_data": "fdir:LAN_Uploads"},
             ],
             [
                 {"text": "♾️ Kho Telegram Vault", "callback_data": "ui:vault"},
@@ -446,32 +438,20 @@ def render_files_lan_hub(save_dir: str, web_active_url: Optional[str] = None) ->
     return text, kb
 
 
-def render_phone_control_hub(dashboard_html: str, sentry_on: bool, locked: bool) -> Tuple[str, dict]:
-    lock_note = "" if locked else "\n⚠️ <i>Cần /lock trước khi dùng Camera, Mic, GPS, SMS, Web, Restart bot.</i>"
+def render_vps_control_hub(dashboard_html: str, locked: bool) -> Tuple[str, dict]:
+    lock_note = "" if locked else "\n⚠️ <i>Cần /lock trước khi dùng Web Panel, Safe Shell, hoặc Quản lý bot.</i>"
     kb = {
         "inline_keyboard": [
             [
-                {"text": "📸 Cam trước", "callback_data": "hw:cam_front"},
-                {"text": "📷 Cam sau", "callback_data": "hw:cam_back"},
-                {"text": "🎤 Mic 10s", "callback_data": "hw:mic"},
+                {"text": "🌐 Mở Web Panel", "callback_data": "ui:panel"},
+                {"text": "🤖 Quản lý Bot", "callback_data": "ui:bots"},
             ],
             [
-                {"text": "📍 GPS", "callback_data": "hw:gps"},
-                {"text": "💬 SMS gần đây", "callback_data": "hw:sms"},
-                {"text": "📋 Clipboard", "callback_data": "hw:clip"},
-            ],
-            [
-                {"text": "🔦 Đèn bật", "callback_data": "hw:torch_on"},
-                {"text": "🌑 Đèn tắt", "callback_data": "hw:torch_off"},
-                {"text": "📳 Tìm máy", "callback_data": "hw:find"},
-            ],
-            [
-                {"text": "🛡 Tắt Sentry" if sentry_on else "🛡 Bật Sentry", "callback_data": "tog:sentry"},
                 {"text": "🚀 Speedtest", "callback_data": "ui:speedtest"},
-                {"text": "📡 Quét Wi-Fi", "callback_data": "ui:lan"},
+                {"text": "🧹 Dọn rác tạm", "callback_data": "act:clean"},
             ],
             [
-                {"text": "🔒 Khóa Bot" if not locked else "🔄 Làm mới", "callback_data": "tog:lock" if not locked else "ui:phone"},
+                {"text": "🔒 Khóa Bot" if not locked else "🔄 Làm mới", "callback_data": "tog:lock" if not locked else "ui:vps"},
                 {"text": "❌ Đóng", "callback_data": "dismiss:0"},
             ],
         ]
@@ -481,16 +461,16 @@ def render_phone_control_hub(dashboard_html: str, sentry_on: bool, locked: bool)
 
 def render_status_panel(info: Dict[str, Any]) -> Tuple[str, dict]:
     text = (
-        "<b>📊 BẢNG ĐIỀU KHIỂN SIÊU BOT v5 GOD-MODE</b>\n"
+        "<b>📊 BẢNG ĐIỀU KHIỂN SIÊU BOT VPS v5</b>\n"
         + quote([
             f"⏱ Uptime bot: {code(info['uptime'])}",
             f"⬇️ Tác vụ: {code(str(info['running']) + '/' + str(info['max_conc']))} • Hàng đợi: {code(info['queued'])} • Hẹn giờ: {code(info['sched'])}",
-            f"🔋 Pin: {esc(info['battery'])}",
+            f"⚙️ CPU / Load: {esc(info['cpu_load'])}",
             f"🧠 RAM: {code(info['ram_bar'])} {esc(info['ram_txt'])}",
-            f"💾 Bộ nhớ: {code(info['disk_bar'])} {esc(info['disk_txt'])}",
+            f"💾 Ổ đĩa (/): {code(info['disk_bar'])} {esc(info['disk_txt'])}",
             f"🛠 yt-dlp: {code(info['ytdlp'])} • ffmpeg: {esc(info['ffmpeg'])}",
             f"⚡ Turbo: <b>{esc(info['turbo'])}</b> • 🛡 Sponsor: <b>{esc(info['sponsor'])}</b>",
-            f"🛡 Sentry: <b>{esc(info['sentry'])}</b> • 🍪 Cookies: <b>{esc(info['cookies'])}</b>",
+            f"📤 Giới hạn TG: <b>{esc(info['tg_limit'])}</b> • 🍪 Cookies: <b>{esc(info['cookies'])}</b>",
             f"🤖 AI: <b>{esc(info['ai'])}</b> • 🔒 Bảo mật: <b>{esc(info['lock'])}</b>",
         ])
     )
@@ -503,7 +483,7 @@ def render_status_panel(info: Dict[str, Any]) -> Tuple[str, dict]:
             ],
             [
                 {"text": "⚙️ Công tắc tự động", "callback_data": "dash:auto"},
-                {"text": "📱 Điện thoại", "callback_data": "ui:phone"},
+                {"text": "🖥 VPS", "callback_data": "ui:vps"},
             ],
             [
                 {"text": "🌐 Web Panel", "callback_data": "ui:panel"},
@@ -704,38 +684,41 @@ def render_bots_panel(bots: List[Dict[str, Any]], locked: bool) -> Tuple[str, di
         return (
             "<b>🔒 QUẢN LÝ BOT ĐANG BỊ KHÓA BẢO MẬT</b>\n"
             + quote([
-                "Vì tính năng này có quyền Bật / Tắt / Xem log tiến trình Python trên máy, bạn cần <b>/lock</b> bot trước.",
+                "Vì tính năng này có quyền Bật / Tắt / Xem log tiến trình &amp; service trên VPS, bạn cần <b>/lock</b> bot trước.",
             ]),
             {"inline_keyboard": [[{"text": "🔒 Khóa Bot Ngay", "callback_data": "tog:lock"}]]},
         )
     if not bots:
         return (
-            "<b>🤖 QUẢN LÝ BOT PYTHON (~)</b>\n"
-            + quote(["Không tìm thấy script <code>.py</code> phụ nào trong thư mục gốc <code>~</code>."]),
+            "<b>🤖 QUẢN LÝ BOT SONG SONG (VPS)</b>\n"
+            + quote(["Không tìm thấy custom <code>systemd</code> service hay script <code>.py</code> phụ nào đang chạy."]),
             {"inline_keyboard": [[{"text": "🔄 Làm mới", "callback_data": "ui:bots"}]]},
         )
     lines = []
     rows = []
-    for idx, b in enumerate(bots[:8], 1):
+    for b in bots[:10]:
         name = b["name"]
+        ico = "⚙️" if b.get("kind") == "systemd" else "🐍"
+        short_lbl = name[:14]
         if b["running"]:
-            lines.append(
-                f"🟢 {bold(name)} — PID {code(b['pid'])} • RAM {code(str(b['rss_mb']) + 'MB')}"
-            )
+            pid_txt = f"PID {code(b['pid'])}" if b.get("pid") else "active"
+            ram_txt = f" • RAM {code(str(b['rss_mb']) + 'MB')}" if b.get("rss_mb") else ""
+            lines.append(f"🟢 {ico} {bold(name)} — {pid_txt}{ram_txt}")
             rows.append([
-                {"text": f"📜 Log {name[:14]}", "callback_data": f"botctl:log:{name}"},
+                {"text": f"📜 Log {short_lbl}", "callback_data": f"botctl:log:{name}"},
                 {"text": "🔄 Restart", "callback_data": f"botctl:restart:{name}"},
                 {"text": "⏹ Dừng", "callback_data": f"botctl:stop:{name}"},
             ])
         else:
-            lines.append(f"⚪ {bold(name)} — Đã dừng")
+            state_lbl = esc(b.get("state") or "Đã dừng")
+            lines.append(f"⚪ {ico} {bold(name)} — {state_lbl}")
             rows.append([
-                {"text": f"📜 Log {name[:14]}", "callback_data": f"botctl:log:{name}"},
-                {"text": f"▶️ Bật {name[:14]}", "callback_data": f"botctl:start:{name}"},
+                {"text": f"📜 Log {short_lbl}", "callback_data": f"botctl:log:{name}"},
+                {"text": f"▶️ Bật {short_lbl}", "callback_data": f"botctl:start:{name}"},
             ])
     rows.append([
         {"text": "🔄 Làm mới", "callback_data": "ui:bots"},
         {"text": "❌ Đóng", "callback_data": "dismiss:0"},
     ])
-    text = "<b>🤖 QUẢN LÝ BOT PYTHON TRÊN TERMUX</b>\n" + quote(lines)
+    text = "<b>🤖 QUẢN LÝ BOT &amp; SERVICE TRÊN VPS</b>\n" + quote(lines)
     return text, {"inline_keyboard": rows}

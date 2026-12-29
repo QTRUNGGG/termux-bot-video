@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """
-remote_mod.py — Trạm Phần Cứng Termux:API, Mắt Thần Chống Trộm (Sentry),
-Quản Lý Bot Python, Speedtest, Quét Mạng LAN, Safe Shell, Canh Web, RSS YouTube & AutomationEngine.
+remote_mod.py — Quản lý Bot song song (systemd + Python đa thư mục),
+Speedtest, Safe Shell, Canh Web, RSS YouTube & AutomationEngine cho VPS Linux (Debian 12).
 """
 
 import hashlib
-import json
-import math
 import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -22,12 +20,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 import ui_mod
-
-OTP_KEYWORD_RE = re.compile(
-    r"(otp|mã xác|ma xac|verification|verify|mã đăng nhập|mã bảo mật|biến động số dư|passcode|2fa|\bsodu\b|\bgd:\s*[+-])",
-    re.IGNORECASE,
-)
-OTP_CODE_RE = re.compile(r"\b\d{4,8}\b")
 
 DANGEROUS_CMD_PATTERNS = (
     "rm -rf /", "rm -rf ~", "rm -rf *", "mkfs", "dd if=", ":(){", "shutdown", "reboot",
@@ -41,19 +33,25 @@ DANGEROUS_CMD_REGEXES = (
 )
 
 EXCLUDED_SCRIPTS = {"bot_video.py"}
+EXCLUDED_SERVICES = {"bot-video.service"}
+SYSTEMD_DIR = "/etc/systemd/system"
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+_BOT_REGISTRY: Dict[str, Dict[str, Any]] = {}
+_BOT_REGISTRY_LOCK = threading.Lock()
 
 
-# ============================ BẢO MẬT PHẦN CỨNG ============================
+# ============================ BẢO MẬT HỆ THỐNG ============================
 
 def check_sensitive_access(chat_id: int, cfg: Dict[str, Any]) -> Tuple[bool, str, Optional[dict]]:
-    """Mọi lệnh nhạy cảm (Camera/Mic/GPS/SMS/Web/Shell/Bot Manager) đều ép đã /lock + là Admin."""
+    """Mọi lệnh nhạy cảm (Web/Shell/Bot Manager) đều ép đã /lock + là Admin."""
     allowed = cfg.get("ALLOWED_IDS") or set()
     admins = cfg.get("ADMIN_IDS") or set()
     if not allowed:
         msg = (
             "<b>🔒 CẦN KHÓA BOT TRƯỚC KHI DÙNG</b>\n"
             + ui_mod.quote([
-                "Lệnh này điều khiển phần cứng / file / tiến trình của máy.",
+                "Lệnh này điều khiển hệ thống / file / tiến trình trên VPS.",
                 "Hãy bấm nút bên dưới (hoặc gõ <code>/lock</code>) để chỉ mình bạn có quyền dùng!",
             ])
         )
@@ -65,144 +63,7 @@ def check_sensitive_access(chat_id: int, cfg: Dict[str, Any]) -> Tuple[bool, str
     return True, "", None
 
 
-# ============================ PHẦN CỨNG TERMUX:API ============================
-
-def take_camera_photo(out_jpg: str, camera: str = "front") -> Tuple[bool, str]:
-    if not shutil.which("termux-camera-photo"):
-        return False, "Chưa cài Termux:API (app + lệnh: pkg install -y termux-api)."
-    pref = "1" if camera == "front" else "0"
-    alt = "0" if pref == "1" else "1"
-    for cid in (pref, alt):
-        try:
-            if os.path.exists(out_jpg):
-                os.remove(out_jpg)
-            r = subprocess.run(["termux-camera-photo", "-c", cid, out_jpg], capture_output=True, text=True, timeout=20)
-            if r.returncode == 0 and os.path.exists(out_jpg) and os.path.getsize(out_jpg) > 1000:
-                return True, ""
-        except Exception:
-            pass
-    return False, "Không chụp được ảnh (kiểm tra quyền Camera cho app Termux:API)."
-
-
-def record_microphone(out_m4a: str, seconds: int = 10) -> Tuple[bool, str]:
-    if not shutil.which("termux-microphone-record"):
-        return False, "Chưa cài Termux:API (app + lệnh: pkg install -y termux-api)."
-    sec = max(3, min(60, int(seconds or 10)))
-    try:
-        subprocess.run(["termux-microphone-record", "-q"], capture_output=True, timeout=5)
-        if os.path.exists(out_m4a):
-            os.remove(out_m4a)
-        r = subprocess.run(
-            ["termux-microphone-record", "-f", out_m4a, "-l", str(sec)],
-            capture_output=True, text=True, timeout=15,
-        )
-        if r.returncode != 0:
-            return False, (r.stderr or "Lỗi bắt đầu ghi âm")[:200]
-        time.sleep(sec + 1.5)
-        subprocess.run(["termux-microphone-record", "-q"], capture_output=True, timeout=8)
-        if os.path.exists(out_m4a) and os.path.getsize(out_m4a) > 500:
-            return True, ""
-        return False, "File ghi âm trống (kiểm tra quyền Micro cho app Termux:API)."
-    except Exception as e:
-        return False, str(e)
-
-
-def get_gps_location() -> Tuple[bool, Any]:
-    if not shutil.which("termux-location"):
-        return False, "Chưa cài Termux:API (app + lệnh: pkg install -y termux-api)."
-    for provider in ("network", "gps"):
-        try:
-            r = subprocess.run(
-                ["termux-location", "-p", provider, "-r", "once"],
-                capture_output=True, text=True, timeout=18,
-            )
-            if r.returncode == 0 and (r.stdout or "").strip():
-                d = json.loads(r.stdout)
-                if "latitude" in d and "longitude" in d:
-                    return True, d
-        except Exception:
-            pass
-    return False, "Không lấy được GPS (hãy bật Vị trí và cấp quyền cho app Termux:API)."
-
-
-def get_recent_sms(limit: int = 8) -> Tuple[bool, Any]:
-    if not shutil.which("termux-sms-list"):
-        return False, "Chưa cài Termux:API (app + lệnh: pkg install -y termux-api)."
-    try:
-        r = subprocess.run(["termux-sms-list", "-l", str(max(1, min(30, int(limit))))], capture_output=True, text=True, timeout=15)
-        if r.returncode != 0:
-            return False, (r.stderr or "Lỗi đọc SMS")[:200]
-        data = json.loads(r.stdout or "[]")
-        return True, data if isinstance(data, list) else []
-    except Exception as e:
-        return False, f"Lỗi đọc SMS (kiểm tra quyền SMS cho Termux:API): {e}"
-
-
-def is_otp_sms(body: str, sender: str = "") -> bool:
-    txt = f"{sender or ''} {body or ''}"
-    return bool(OTP_KEYWORD_RE.search(txt) and OTP_CODE_RE.search(body or ""))
-
-
-def trigger_alarm_siren() -> Tuple[bool, str]:
-    """Bật báo động chống trộm max loa + rung liên tục."""
-    def _siren():
-        if shutil.which("termux-volume"):
-            try:
-                subprocess.run(["termux-volume", "music", "15"], capture_output=True, timeout=5)
-            except Exception:
-                pass
-        for _ in range(4):
-            if shutil.which("termux-vibrate"):
-                try:
-                    subprocess.run(["termux-vibrate", "-d", "900", "-f"], capture_output=True, timeout=5)
-                except Exception:
-                    pass
-            if shutil.which("termux-tts-speak"):
-                try:
-                    subprocess.run(
-                        ["termux-tts-speak", "-l", "vi", "Cảnh báo! Phát hiện có người chạm vào điện thoại!"],
-                        capture_output=True, timeout=8,
-                    )
-                except Exception:
-                    pass
-            time.sleep(0.3)
-
-    threading.Thread(target=_siren, daemon=True).start()
-    return True, "🚨 Đã hú còi báo động max loa + rung 4 nhịp!"
-
-
-def read_battery_dict() -> Dict[str, Any]:
-    if not shutil.which("termux-battery-status"):
-        return {}
-    try:
-        r = subprocess.run(["termux-battery-status"], capture_output=True, text=True, timeout=5)
-        if r.returncode == 0:
-            return json.loads(r.stdout or "{}")
-    except Exception:
-        pass
-    return {}
-
-
-def read_accel_magnitude() -> Optional[float]:
-    if not shutil.which("termux-sensor"):
-        return None
-    try:
-        r = subprocess.run(
-            ["termux-sensor", "-s", "accelerometer", "-n", "1"],
-            capture_output=True, text=True, timeout=4,
-        )
-        if r.returncode == 0 and r.stdout:
-            d = json.loads(r.stdout)
-            for val in d.values():
-                if isinstance(val, dict) and isinstance(val.get("values"), list) and len(val["values"]) >= 3:
-                    x, y, z = float(val["values"][0]), float(val["values"][1]), float(val["values"][2])
-                    return math.sqrt(x * x + y * y + z * z)
-    except Exception:
-        pass
-    return None
-
-
-# ============================ QUẢN LÝ BOT PYTHON ============================
+# ============================ QUẢN LÝ BOT SONG SONG ============================
 
 def _proc_rss_mb(pid: int) -> float:
     try:
@@ -215,74 +76,290 @@ def _proc_rss_mb(pid: int) -> float:
     return 0.0
 
 
-def discover_python_bots(home_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Tự quét các file .py chính trong ~ (bỏ qua *_mod.py, bot_video.py, test_*.py) và ghép với PID đang chạy."""
-    base = home_dir or os.path.expanduser("~")
-    scripts = set()
-    try:
-        for fn in os.listdir(base):
-            full = os.path.join(base, fn)
-            if not os.path.isfile(full) or not fn.endswith(".py"):
-                continue
-            if fn in EXCLUDED_SCRIPTS or fn.endswith("_mod.py") or fn.startswith("test_"):
-                continue
-            scripts.add(fn)
-    except OSError:
-        pass
+def _detect_python_for_script(script_path: str) -> str:
+    """Tìm venv gần nhất cạnh script hoặc thư mục cha; fallback python3 hệ thống."""
+    cur = os.path.dirname(os.path.abspath(script_path))
+    checked = 0
+    while cur and checked < 4:
+        for rel in ("venv/bin/python3", ".venv/bin/python3", "venv/bin/python", ".venv/bin/python"):
+            cand = os.path.join(cur, rel)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+        checked += 1
+    return shutil.which("python3") or sys.executable or "python3"
 
-    running_map: Dict[str, Tuple[int, float]] = {}
+
+def _is_excluded_script(name: str) -> bool:
+    base = os.path.basename(name)
+    return base in EXCLUDED_SCRIPTS or base.endswith("_mod.py") or base.startswith("test_")
+
+
+def _extract_python_script_from_cmdline(pid: int) -> Optional[str]:
+    """Phân tích /proc/<pid>/cmdline để lấy đường dẫn tuyệt đối script .py đang chạy."""
+    try:
+        raw = open(f"/proc/{pid}/cmdline", "rb").read()
+        args = [a.decode("utf-8", "ignore") for a in raw.split(b"\x00") if a]
+    except Exception:
+        return None
+    if not args:
+        return None
+
+    exe = os.path.basename(args[0]).lower()
+    idx = 1
+    if exe == "env" and len(args) > 1:
+        exe = os.path.basename(args[1]).lower()
+        idx = 2
+    if not exe.startswith("python"):
+        return None
+
+    skip_next = False
+    script_arg = ""
+    for a in args[idx:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if a in ("-m", "-c"):
+            return None
+        if a in ("-W", "-X", "-Q"):
+            skip_next = True
+            continue
+        if a.startswith("-"):
+            continue
+        if a.endswith(".py"):
+            script_arg = a
+            break
+        # Đối số không phải flag đầu tiên không kết thúc bằng .py
+        return None
+
+    if not script_arg:
+        return None
+    if os.path.isabs(script_arg):
+        return os.path.abspath(script_arg)
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+        return os.path.abspath(os.path.join(cwd, script_arg))
+    except Exception:
+        return os.path.abspath(script_arg)
+
+
+def _discover_systemd_services(systemd_dir: str = SYSTEMD_DIR) -> Tuple[List[Dict[str, Any]], set]:
+    """Quét custom .service trong /etc/systemd/system/ (bỏ bot-video.service, template, symlink hệ thống)."""
+    services: List[Dict[str, Any]] = []
+    managed_pids: set = set()
+    if not os.path.isdir(systemd_dir):
+        return services, managed_pids
+    has_systemctl = shutil.which("systemctl") is not None
+
+    try:
+        entries = sorted(os.listdir(systemd_dir))
+    except OSError:
+        return services, managed_pids
+
+    for unit in entries:
+        if not unit.endswith(".service"):
+            continue
+        if unit in EXCLUDED_SERVICES or "@" in unit:
+            continue
+        full = os.path.join(systemd_dir, unit)
+        if os.path.islink(full):
+            real = os.path.realpath(full)
+            if (
+                real == "/dev/null"
+                or real.startswith("/lib/systemd/system")
+                or real.startswith("/usr/lib/systemd/system")
+            ):
+                continue
+        if not os.path.isfile(full):
+            continue
+
+        active_state = "unknown"
+        main_pid = 0
+        mem_current_bytes = 0
+        if has_systemctl:
+            try:
+                r = subprocess.run(
+                    ["systemctl", "show", unit, "--property=ActiveState,MainPID,MemoryCurrent"],
+                    capture_output=True, text=True, timeout=6,
+                )
+                if r.returncode == 0:
+                    for line in (r.stdout or "").splitlines():
+                        if "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        v = v.strip()
+                        if k == "ActiveState":
+                            active_state = v or "unknown"
+                        elif k == "MainPID" and v.isdigit():
+                            main_pid = int(v)
+                        elif k == "MemoryCurrent" and v.isdigit():
+                            val = int(v)
+                            if 0 < val < 10**15:
+                                mem_current_bytes = val
+            except Exception:
+                pass
+
+        rss_mb = _proc_rss_mb(main_pid) if main_pid > 0 else 0.0
+        if rss_mb == 0.0 and mem_current_bytes > 0:
+            rss_mb = round(mem_current_bytes / (1024.0 * 1024.0), 1)
+        if main_pid > 0:
+            managed_pids.add(main_pid)
+
+        services.append({
+            "name": unit,
+            "kind": "systemd",
+            "path": full,
+            "running": active_state == "active",
+            "state": active_state,
+            "pid": main_pid,
+            "rss_mb": rss_mb,
+            "log_path": f"journalctl:{unit}",
+        })
+
+    return services, managed_pids
+
+
+def discover_python_bots(home_dir: Optional[str] = None,
+                         root_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Gộp custom systemd services + tiến trình Python phụ ở mọi thư mục + script .py lẻ trong ~ và ROOT_DIR.
+    Lưu bảng tra cứu nội bộ có lock để chống path traversal khi bật/tắt/xem log.
+    """
+    services, systemd_pids = _discover_systemd_services()
+    script_paths: Dict[str, Tuple[int, float]] = {}  # abs_path -> (pid, rss_mb)
+    my_pid = os.getpid()
+
+    # 1. Quét script .py lẻ trong ~ và ROOT_DIR
+    scan_dirs = [home_dir or os.path.expanduser("~")]
+    rd = root_dir if root_dir is not None else ROOT_DIR
+    if rd and os.path.abspath(rd) != os.path.abspath(scan_dirs[0]):
+        scan_dirs.append(rd)
+
+    for base in scan_dirs:
+        if not os.path.isdir(base):
+            continue
+        try:
+            for fn in os.listdir(base):
+                full = os.path.abspath(os.path.join(base, fn))
+                if not os.path.isfile(full) or not fn.endswith(".py"):
+                    continue
+                if _is_excluded_script(fn):
+                    continue
+                script_paths.setdefault(full, (0, 0.0))
+        except OSError:
+            pass
+
+    # 2. Quét /proc/*/cmdline tìm tiến trình Python phụ ở mọi thư mục
     try:
         for p_str in os.listdir("/proc"):
             if not p_str.isdigit():
                 continue
             pid = int(p_str)
-            try:
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    cmd = f.read().decode("utf-8", "ignore").replace("\x00", " ")
-                if "python" not in cmd:
-                    continue
-                for fn in re.findall(r"([A-Za-z0-9_.-]+\.py)", cmd):
-                    if fn in EXCLUDED_SCRIPTS or fn.endswith("_mod.py") or fn.startswith("test_"):
-                        continue
-                    scripts.add(fn)
-                    running_map[fn] = (pid, _proc_rss_mb(pid))
-            except Exception:
+            if pid == my_pid or pid in systemd_pids:
                 continue
+            abs_script = _extract_python_script_from_cmdline(pid)
+            if not abs_script or _is_excluded_script(abs_script):
+                continue
+            script_paths[abs_script] = (pid, _proc_rss_mb(pid))
     except OSError:
         pass
 
-    bots = []
-    for name in sorted(scripts):
-        pid, rss = running_map.get(name, (0, 0.0))
-        bots.append({
-            "name": name,
-            "path": os.path.join(base, name),
+    # Đếm basename để chỉ disambiguate khi trùng tên
+    base_counts: Dict[str, int] = {}
+    for sp in script_paths:
+        bn = os.path.basename(sp)
+        base_counts[bn] = base_counts.get(bn, 0) + 1
+
+    py_bots: List[Dict[str, Any]] = []
+    for sp in sorted(script_paths):
+        pid, rss = script_paths[sp]
+        bn = os.path.basename(sp)
+        if base_counts.get(bn, 0) > 1:
+            parent_bn = os.path.basename(os.path.dirname(sp)) or "root"
+            disp_name = f"{parent_bn}/{bn}"
+        else:
+            disp_name = bn
+        py_bin = _detect_python_for_script(sp)
+        log_path = os.path.join(os.path.dirname(sp), os.path.splitext(bn)[0] + ".log")
+        py_bots.append({
+            "name": disp_name,
+            "kind": "python",
+            "path": sp,
+            "python": py_bin,
             "running": pid > 0,
             "pid": pid,
             "rss_mb": rss,
-            "log_path": os.path.join(base, os.path.splitext(name)[0] + ".log"),
+            "log_path": log_path,
         })
-    return bots
+
+    combined = services + py_bots
+    with _BOT_REGISTRY_LOCK:
+        _BOT_REGISTRY.clear()
+        for item in combined:
+            _BOT_REGISTRY[item["name"]] = dict(item)
+    return combined
 
 
-def start_managed_bot(script_name: str, home_dir: Optional[str] = None) -> Tuple[bool, str]:
-    base = home_dir or os.path.expanduser("~")
-    safe_name = os.path.basename(script_name)
-    if not safe_name.endswith(".py") or safe_name in EXCLUDED_SCRIPTS:
+def _resolve_bot_entry(name: str, home_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    raw = (name or "").strip()
+    if not raw or "\x00" in raw or ".." in raw.split("/"):
+        return None
+    if raw in EXCLUDED_SCRIPTS or raw in EXCLUDED_SERVICES:
+        return None
+
+    with _BOT_REGISTRY_LOCK:
+        entry = _BOT_REGISTRY.get(raw)
+        if entry:
+            return dict(entry)
+
+    # Refresh registry (hỗ trợ trường hợp gọi trực tiếp hoặc mới tạo script/service)
+    discover_python_bots(home_dir=home_dir)
+    with _BOT_REGISTRY_LOCK:
+        entry = _BOT_REGISTRY.get(raw)
+        if entry:
+            return dict(entry)
+    return None
+
+
+def start_managed_bot(name: str, home_dir: Optional[str] = None) -> Tuple[bool, str]:
+    entry = _resolve_bot_entry(name, home_dir=home_dir)
+    if not entry:
+        return False, f"Không tìm thấy bot/service hợp lệ: {name}."
+
+    if entry["kind"] == "systemd":
+        unit = entry["name"]
+        if not shutil.which("systemctl"):
+            return False, "Máy không có systemctl."
+        try:
+            r = subprocess.run(["systemctl", "start", unit], capture_output=True, text=True, timeout=20)
+            if r.returncode == 0:
+                return True, f"▶️ Đã bật service {unit}."
+            return False, f"Lỗi bật {unit}: {(r.stderr or r.stdout or '')[:200]}"
+        except Exception as e:
+            return False, f"Lỗi bật {unit}: {e}"
+
+    path = entry["path"]
+    safe_name = entry["name"]
+    if not path.endswith(".py") or _is_excluded_script(path):
         return False, "Tên script không hợp lệ."
-    path = os.path.join(base, safe_name)
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         return False, f"Không tìm thấy {path}."
-    log_path = os.path.join(base, os.path.splitext(safe_name)[0] + ".log")
+
+    py_bin = entry.get("python") or _detect_python_for_script(path)
+    cwd = os.path.dirname(path) or (home_dir or os.path.expanduser("~"))
+    log_path = entry["log_path"]
     try:
-        lf = open(log_path, "ab")
-        proc = subprocess.Popen(
-            ["python3", "-u", path],
-            cwd=base,
-            stdout=lf,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        with open(log_path, "ab") as lf:
+            proc = subprocess.Popen(
+                [py_bin, "-u", path],
+                cwd=cwd,
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         time.sleep(0.8)
         if proc.poll() is not None:
             return False, f"{safe_name} thoát ngay khi bật (mã {proc.returncode}). Xem log để kiểm tra."
@@ -291,37 +368,87 @@ def start_managed_bot(script_name: str, home_dir: Optional[str] = None) -> Tuple
         return False, f"Lỗi bật {safe_name}: {e}"
 
 
-def stop_managed_bot(script_name: str, home_dir: Optional[str] = None) -> Tuple[bool, str]:
-    safe_name = os.path.basename(script_name)
-    if safe_name in EXCLUDED_SCRIPTS:
+def stop_managed_bot(name: str, home_dir: Optional[str] = None) -> Tuple[bool, str]:
+    entry = _resolve_bot_entry(name, home_dir=home_dir)
+    if not entry:
+        return False, f"Không tìm thấy bot/service hợp lệ: {name}."
+
+    if entry["kind"] == "systemd":
+        unit = entry["name"]
+        if not shutil.which("systemctl"):
+            return False, "Máy không có systemctl."
+        try:
+            r = subprocess.run(["systemctl", "stop", unit], capture_output=True, text=True, timeout=20)
+            if r.returncode == 0:
+                return True, f"⏹ Đã dừng service {unit}."
+            return False, f"Lỗi dừng {unit}: {(r.stderr or r.stdout or '')[:200]}"
+        except Exception as e:
+            return False, f"Lỗi dừng {unit}: {e}"
+
+    target_path = os.path.abspath(entry["path"])
+    safe_name = entry["name"]
+    if _is_excluded_script(target_path):
         return False, "Không thể dừng bot chính từ chính nó."
     killed = []
+    my_pid = os.getpid()
     for p_str in os.listdir("/proc"):
         if not p_str.isdigit():
             continue
         pid = int(p_str)
-        try:
-            cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "ignore").replace("\x00", " ")
-            if "python" in cmd and safe_name in cmd:
+        if pid == my_pid:
+            continue
+        abs_script = _extract_python_script_from_cmdline(pid)
+        if abs_script and os.path.abspath(abs_script) == target_path:
+            try:
                 os.kill(pid, signal.SIGTERM)
                 killed.append(pid)
-        except Exception:
-            pass
+            except Exception:
+                pass
     if killed:
         time.sleep(0.8)
         return True, f"⏹ Đã dừng {safe_name} (PID {killed})."
     return False, f"{safe_name} hiện không chạy."
 
 
-def restart_managed_bot(script_name: str, home_dir: Optional[str] = None) -> Tuple[bool, str]:
-    stop_managed_bot(script_name, home_dir=home_dir)
-    return start_managed_bot(script_name, home_dir=home_dir)
+def restart_managed_bot(name: str, home_dir: Optional[str] = None) -> Tuple[bool, str]:
+    entry = _resolve_bot_entry(name, home_dir=home_dir)
+    if not entry:
+        return False, f"Không tìm thấy bot/service hợp lệ: {name}."
+    if entry["kind"] == "systemd":
+        unit = entry["name"]
+        if not shutil.which("systemctl"):
+            return False, "Máy không có systemctl."
+        try:
+            r = subprocess.run(["systemctl", "restart", unit], capture_output=True, text=True, timeout=25)
+            if r.returncode == 0:
+                return True, f"🔄 Đã restart service {unit}."
+            return False, f"Lỗi restart {unit}: {(r.stderr or r.stdout or '')[:200]}"
+        except Exception as e:
+            return False, f"Lỗi restart {unit}: {e}"
+    stop_managed_bot(name, home_dir=home_dir)
+    return start_managed_bot(name, home_dir=home_dir)
 
 
-def read_bot_log_tail(script_name: str, lines: int = 20, home_dir: Optional[str] = None) -> str:
-    base = home_dir or os.path.expanduser("~")
-    safe_name = os.path.basename(script_name)
-    log_path = os.path.join(base, os.path.splitext(safe_name)[0] + ".log")
+def read_bot_log_tail(name: str, lines: int = 20, home_dir: Optional[str] = None) -> str:
+    entry = _resolve_bot_entry(name, home_dir=home_dir)
+    if not entry:
+        return f"Không tìm thấy bot/service hợp lệ: {name}"
+
+    if entry["kind"] == "systemd":
+        unit = entry["name"]
+        if not shutil.which("journalctl"):
+            return "Máy không có journalctl để đọc log systemd."
+        try:
+            r = subprocess.run(
+                ["journalctl", "-u", unit, "-n", str(max(1, min(200, int(lines)))), "--no-pager"],
+                capture_output=True, text=True, timeout=10,
+            )
+            out = (r.stdout or r.stderr or "").strip()
+            return out or "(journalctl không có log)"
+        except Exception as e:
+            return f"Lỗi đọc journalctl {unit}: {e}"
+
+    log_path = entry["log_path"]
     if not os.path.exists(log_path):
         return f"Chưa có file log: {os.path.basename(log_path)}"
     try:
@@ -365,69 +492,6 @@ def run_cloudflare_speedtest() -> str:
         return f"<b>❌ Lỗi đo tốc độ mạng:</b> {ui_mod.esc(e)}"
 
 
-def _get_local_ip() -> str:
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(1.0)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return ""
-
-
-def scan_wifi_lan() -> str:
-    """Quét thiết bị đang nối cùng Wi-Fi qua nmap (nếu có) và /proc/net/arp."""
-    my_ip = _get_local_ip()
-    found: List[Tuple[str, str]] = []
-
-    if my_ip and shutil.which("nmap"):
-        subnet = ".".join(my_ip.split(".")[:3]) + ".0/24"
-        try:
-            r = subprocess.run(["nmap", "-sn", subnet], capture_output=True, text=True, timeout=25)
-            cur_ip = ""
-            cur_host = ""
-            for line in (r.stdout or "").splitlines():
-                m = re.search(r"Nmap scan report for (?:([^\s]+) \()?(\d+\.\d+\.\d+\.\d+)\)?", line)
-                if m:
-                    if cur_ip:
-                        found.append((cur_ip, cur_host or "Thiết bị LAN"))
-                    cur_host, cur_ip = m.group(1) or "", m.group(2)
-                elif "MAC Address:" in line and cur_ip:
-                    mac_info = line.split("MAC Address:", 1)[1].strip()
-                    found.append((cur_ip, mac_info[:40]))
-                    cur_ip = ""
-            if cur_ip:
-                found.append((cur_ip, cur_host or "Thiết bị LAN"))
-        except Exception:
-            pass
-
-    if not found and os.path.exists("/proc/net/arp"):
-        try:
-            with open("/proc/net/arp", "r", encoding="utf-8") as f:
-                for line in f.readlines()[1:]:
-                    parts = line.split()
-                    if len(parts) >= 4 and parts[3] != "00:00:00:00:00:00":
-                        found.append((parts[0], parts[3]))
-        except OSError:
-            pass
-
-    if not found:
-        return (
-            "<b>📡 QUÉT MẠNG WI-FI LAN</b>\n"
-            + ui_mod.quote([
-                f"🌐 IP máy bạn: {ui_mod.code(my_ip or 'N/A')}",
-                "ℹ️ Android mới hạn chế đọc bảng ARP; cài thêm <code>pkg install nmap</code> để quét sâu hơn.",
-            ])
-        )
-    lines = [f"🌐 IP máy bạn: {ui_mod.code(my_ip or 'N/A')}", f"📱 Tìm thấy <b>{len(found)}</b> thiết bị:"]
-    for ip, info in found[:20]:
-        tag = " (máy này)" if ip == my_ip else ""
-        lines.append(f"• {ui_mod.code(ip)}{tag} — {ui_mod.esc(info)}")
-    return "<b>📡 THIẾT BỊ TRONG MẠNG WI-FI</b>\n" + ui_mod.quote(lines)
-
-
 def is_safe_shell_command(command: str) -> Tuple[bool, str]:
     cmd = (command or "").strip()
     if not cmd:
@@ -466,7 +530,7 @@ def run_safe_shell(command: str, cwd: Optional[str] = None, timeout: int = 20) -
 
 def fetch_page_fingerprint(url: str) -> Tuple[bool, str, str]:
     try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Android 14) Chrome/131.0"}, timeout=15)
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0"}, timeout=15)
         r.raise_for_status()
         txt = re.sub(r"<script[\s\S]*?</script>", " ", r.text, flags=re.I)
         txt = re.sub(r"<style[\s\S]*?</style>", " ", txt, flags=re.I)
@@ -548,7 +612,7 @@ def parse_rss_latest_entry(xml_text: str) -> Optional[Dict[str, str]]:
 
 def fetch_latest_rss_entry(feed_url: str) -> Optional[Dict[str, str]]:
     try:
-        r = requests.get(feed_url, headers={"User-Agent": "TermuxBotVideo/5.0"}, timeout=15)
+        r = requests.get(feed_url, headers={"User-Agent": "VPSBotVideo/5.0"}, timeout=15)
         if r.ok and r.text:
             return parse_rss_latest_entry(r.text)
     except Exception:
@@ -560,11 +624,8 @@ def fetch_latest_rss_entry(feed_url: str) -> Optional[Dict[str, str]]:
 
 class AutomationEngine:
     """
-    Vòng lặp nền duy nhất điều phối toàn bộ tự động hóa nhẹ nhàng cho Termux:
-      - Nhắc việc (10s)
-      - Mắt Thần Chống Trộm Sentry (5s khi bật)
-      - Cảnh báo Pin 95%/15% (3p khi bật)
-      - Chuyển tiếp SMS OTP (30s khi bật)
+    Vòng lặp nền duy nhất điều phối toàn bộ tự động hóa nhẹ nhàng trên VPS:
+      - Nhắc việc (5s)
       - Bản tin sáng 07:00 (khi bật)
       - Canh web thay đổi (15p)
       - Theo dõi kênh YouTube/RSS (30p)
@@ -579,18 +640,9 @@ class AutomationEngine:
         self.briefing_fn = briefing_fn
         self.tmp_dir = tmp_dir
         self._stop = threading.Event()
-        self._last_bat_check = 0.0
-        self._bat_high_sent = False
-        self._bat_low_sent = False
-        self._last_sms_check = 0.0
-        self._seen_sms_keys: set = set()
-        self._sms_initialized = False
         self._last_briefing_date = ""
         self._last_watch_check = time.time()
         self._last_chan_check = time.time()
-        self._sentry_last_charging: Optional[bool] = None
-        self._sentry_last_accel: Optional[float] = None
-        self._sentry_cooldown_until = 0.0
         self._thread = threading.Thread(target=self._loop, name="automation", daemon=True)
         self._thread.start()
 
@@ -606,13 +658,6 @@ class AutomationEngine:
             now = time.time()
             try:
                 self._tick_reminders(now)
-                self._tick_sentry(now)
-                if now - self._last_bat_check >= 180:
-                    self._last_bat_check = now
-                    self._tick_battery()
-                if now - self._last_sms_check >= 30:
-                    self._last_sms_check = now
-                    self._tick_sms_otp()
                 self._tick_briefing()
                 if now - self._last_watch_check >= 900:
                     self._last_watch_check = now
@@ -639,59 +684,6 @@ class AutomationEngine:
                 ]]
             }
             self.tg.send_text(r["chat_id"], msg, reply_markup=kb)
-
-    def _tick_battery(self) -> None:
-        if not self.cfg.get("BATTERY_ALERT", True):
-            return
-        admin = self._primary_admin()
-        if not admin:
-            return
-        d = read_battery_dict()
-        pct = d.get("percentage")
-        status = str(d.get("status") or "").upper()
-        if pct is None:
-            return
-        pct = int(pct)
-        if status == "CHARGING" and pct >= 95 and not self._bat_high_sent:
-            self._bat_high_sent = True
-            self.tg.send_text(admin, f"<b>🔋 Pin đã sạc {pct}%!</b> Bạn có thể rút sạc để bảo vệ pin.")
-        elif pct <= 88:
-            self._bat_high_sent = False
-
-        if status != "CHARGING" and pct <= 15 and not self._bat_low_sent:
-            self._bat_low_sent = True
-            self.tg.send_text(admin, f"<b>🪫 Cảnh báo pin yếu: {pct}%!</b> Hãy cắm sạc sớm nhé.")
-        elif pct >= 25 or status == "CHARGING":
-            self._bat_low_sent = False
-
-    def _tick_sms_otp(self) -> None:
-        if not self.cfg.get("OTP_FORWARD", False):
-            return
-        admin = self._primary_admin()
-        if not admin or not (self.cfg.get("ALLOWED_IDS") or set()):
-            return
-        ok, msgs = get_recent_sms(limit=6)
-        if not ok or not isinstance(msgs, list):
-            return
-        if not self._sms_initialized:
-            for m in msgs:
-                key = f"{m.get('_id', '')}_{m.get('received', '')}"
-                self._seen_sms_keys.add(key)
-            self._sms_initialized = True
-            return
-        for m in reversed(msgs):
-            key = f"{m.get('_id', '')}_{m.get('received', '')}"
-            if key in self._seen_sms_keys:
-                continue
-            self._seen_sms_keys.add(key)
-            body = str(m.get("body") or "")
-            sender = str(m.get("number") or m.get("sender") or "Unknown")
-            if is_otp_sms(body, sender):
-                self.tg.send_text(
-                    admin,
-                    f"<b>📩 SMS OTP TỪ {ui_mod.esc(sender)}</b>\n"
-                    + ui_mod.quote([ui_mod.esc(body)]),
-                )
 
     def _tick_briefing(self) -> None:
         if not self.cfg.get("MORNING_BRIEFING", False):
@@ -747,77 +739,3 @@ class AutomationEngine:
                     reply_markup=kb,
                 )
             self.db.update_channel_entry(ch["id"], entry["id"])
-
-    def _tick_sentry(self, now: float) -> None:
-        if not self.cfg.get("SENTRY_MODE", False):
-            self._sentry_last_charging = None
-            self._sentry_last_accel = None
-            return
-        admin = self._primary_admin()
-        if not admin or not (self.cfg.get("ALLOWED_IDS") or set()):
-            return
-        if now < self._sentry_cooldown_until:
-            return
-
-        reasons: List[str] = []
-        bat = read_battery_dict()
-        if bat:
-            charging = str(bat.get("status") or "").upper() == "CHARGING" or str(bat.get("plugged") or "").upper() not in ("", "UNPLUGGED")
-            if self._sentry_last_charging is True and not charging:
-                reasons.append("Rút dây sạc đột ngột")
-            self._sentry_last_charging = charging
-
-        mag = read_accel_magnitude()
-        if mag is not None:
-            if self._sentry_last_accel is not None and abs(mag - self._sentry_last_accel) > 2.2:
-                reasons.append(f"Rung lắc / di chuyển ({abs(mag - self._sentry_last_accel):.1f} m/s²)")
-            self._sentry_last_accel = mag
-
-        if reasons:
-            self._sentry_cooldown_until = now + 90
-            threading.Thread(
-                target=self._fire_sentry_alert,
-                args=(admin, " • ".join(reasons)),
-                daemon=True,
-            ).start()
-
-    def _fire_sentry_alert(self, admin: int, reason: str) -> None:
-        kb = {
-            "inline_keyboard": [
-                [
-                    {"text": "🚨 Hú còi max loa", "callback_data": "sentry:siren"},
-                    {"text": "📸 Chụp thêm", "callback_data": "sentry:cam"},
-                ],
-                [{"text": "🛑 Tắt Sentry", "callback_data": "sentry:off"}],
-            ]
-        }
-        self.tg.send_text(
-            admin,
-            f"<b>🛡 CẢNH BÁO CHỐNG TRỘM (SENTRY)!</b>\n"
-            + ui_mod.quote([
-                f"⚠️ Phát hiện: <b>{ui_mod.esc(reason)}</b>",
-                f"⏱ Lúc: {ui_mod.code(datetime.now().strftime('%H:%M:%S %d/%m'))}",
-                "Đang tự động chụp camera trước + lấy GPS + ghi âm 10s...",
-            ]),
-            reply_markup=kb,
-        )
-        ts = int(time.time())
-        jpg = os.path.join(self.tmp_dir, f"sentry_{ts}.jpg")
-        ok_cam, _ = take_camera_photo(jpg, camera="front")
-        if ok_cam:
-            self.tg.send_photo(admin, jpg, caption="📸 Ảnh camera trước lúc phát hiện xâm nhập", reply_markup=kb)
-            try:
-                os.remove(jpg)
-            except OSError:
-                pass
-        ok_gps, gps = get_gps_location()
-        if ok_gps and isinstance(gps, dict):
-            self.tg.send_location(admin, gps["latitude"], gps["longitude"])
-        m4a = os.path.join(self.tmp_dir, f"sentry_{ts}.m4a")
-        ok_mic, _ = record_microphone(m4a, seconds=10)
-        if ok_mic:
-            self.tg.send_audio(admin, m4a, caption="🎤 Âm thanh môi trường (10s)")
-            try:
-                os.remove(m4a)
-            except OSError:
-                pass

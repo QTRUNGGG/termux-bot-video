@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-web_mod.py — Web Control Center (Dark Glassmorphism) + Cloudflare Tunnel (4G) cho Termux v5.
+web_mod.py — Web Control Center (Dark Glassmorphism) + Cloudflare Tunnel cho VPS Linux v5.
 - Stdlib ThreadingHTTPServer (không cần cài Flask/FastAPI).
 - Bảo mật bằng mã PIN 4 số ngẫu nhiên + HMAC session cookie.
+- Streaming multipart/raw upload theo chunk 64 KB thẳng ra đĩa (tối ưu RAM 512 MB).
 - Tự động tắt sau 30 phút không có truy cập.
-- Tích hợp cloudflared quick tunnel để truy cập qua 4G từ bất kỳ đâu.
+- Tích hợp cloudflared quick tunnel để truy cập từ xa an toàn.
 """
 
 import hashlib
@@ -31,7 +32,7 @@ PANEL_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Termux Super-Bot v5 — Control Center</title>
+<title>VPS Super-Bot v5 — Control Center</title>
 <style>
   :root{--bg:#0b1020;--card:rgba(22,30,54,0.78);--border:rgba(148,163,184,0.18);--acc:#38bdf8;--acc2:#818cf8;--ok:#34d399;--err:#f87171;--txt:#e2e8f0;--mut:#94a3b8}
   *{box-sizing:border-box}
@@ -63,7 +64,6 @@ PANEL_HTML = r"""<!DOCTYPE html>
   .bar-fg{height:100%;background:linear-gradient(90deg,var(--acc),var(--ok))}
   pre{background:#020617;border:1px solid var(--border);border-radius:10px;padding:10px;overflow:auto;max-height:280px;font-size:0.78rem;white-space:pre-wrap}
   video,audio{width:100%;margin-top:8px;border-radius:10px}
-  img.snap{max-width:100%;border-radius:12px;margin-top:10px}
   .hide{display:none}
   .badge{font-size:0.75rem;padding:2px 8px;border-radius:99px;background:rgba(52,211,153,0.2);color:var(--ok)}
 </style>
@@ -71,7 +71,7 @@ PANEL_HTML = r"""<!DOCTYPE html>
 <body>
 <div class="wrap">
   <div id="loginBox" class="glass" style="max-width:360px;margin:12vh auto;text-align:center">
-    <h2>🔒 Termux Super-Bot v5</h2>
+    <h2>🔒 VPS Super-Bot v5</h2>
     <p class="mut">Nhập mã PIN 4 số hiển thị trên Telegram</p>
     <div class="row" style="margin-top:12px">
       <input id="pinInp" type="password" inputmode="numeric" maxlength="6" placeholder="••••">
@@ -82,16 +82,15 @@ PANEL_HTML = r"""<!DOCTYPE html>
 
   <div id="app" class="hide">
     <div class="glass">
-      <h1><span>🚀 Termux Control Center <span class="badge">v5 GOD-MODE</span></span><button class="sec" onclick="refreshAll()">🔄 Làm mới</button></h1>
+      <h1><span>🚀 VPS Control Center <span class="badge">v5 LINUX</span></span><button class="sec" onclick="refreshAll()">🔄 Làm mới</button></h1>
       <div class="grid" id="statsGrid"></div>
     </div>
 
     <div class="tabs">
       <button class="tab act" onclick="showTab('dl',this)">🎬 Tải nhanh</button>
-      <button class="tab sec" onclick="showTab('files',this)">📂 File &amp; LAN</button>
+      <button class="tab sec" onclick="showTab('files',this)">📂 File &amp; Upload</button>
       <button class="tab sec" onclick="showTab('exp',this)">💰 Chi tiêu</button>
       <button class="tab sec" onclick="showTab('bots',this)">🤖 Bot &amp; Log</button>
-      <button class="tab sec" onclick="showTab('cam',this)">📸 Camera</button>
     </div>
 
     <div id="t_dl" class="glass">
@@ -103,7 +102,7 @@ PANEL_HTML = r"""<!DOCTYPE html>
           <option value="720">Video 720p</option>
           <option value="480">Video 480p</option>
           <option value="mp3">Audio MP3</option>
-          <option value="save_best">Lưu vào máy</option>
+          <option value="save_best">Lưu vào VPS</option>
         </select>
         <button onclick="sendDownload()">Tải ngay</button>
       </div>
@@ -111,17 +110,13 @@ PANEL_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div id="t_files" class="glass hide">
-      <h2>📂 Quản lý file &amp; Kéo-thả LAN</h2>
+      <h2>📂 Quản lý thư mục downloads/ &amp; Upload streaming</h2>
       <div class="row" style="margin-bottom:10px">
-        <select id="rootSel" style="max-width:210px" onchange="loadFiles()">
-          <option value="botvideo">BotVideo (đã phân loại)</option>
-          <option value="download">/sdcard/Download</option>
-        </select>
-        <input id="subDir" placeholder="Thư mục con (vd: YouTube, LAN_Uploads)" onchange="loadFiles()">
+        <input id="subDir" placeholder="Thư mục con trong downloads/ (vd: YouTube, LAN_Uploads)" onchange="loadFiles()">
         <button class="sec" onclick="loadFiles()">Mở</button>
       </div>
       <div class="drop" id="dropZone" onclick="document.getElementById('fInp').click()">
-        Kéo thả file vào đây hoặc chạm để gửi lên điện thoại (vào LAN_Uploads)
+        Kéo thả file vào đây hoặc chạm để tải lên VPS (vào downloads/LAN_Uploads)
         <input id="fInp" type="file" multiple class="hide" onchange="uploadFiles(this.files)">
       </div>
       <div id="upMsg" class="mut"></div>
@@ -135,21 +130,12 @@ PANEL_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div id="t_bots" class="glass hide">
-      <h2>🤖 Quản lý tiến trình Python trên Termux</h2>
+      <h2>🤖 Quản lý tiến trình Python &amp; systemd trên VPS</h2>
       <div id="botList"></div>
       <div id="logBox" class="hide" style="margin-top:12px">
         <h2 id="logTitle">Log</h2>
         <pre id="logPre"></pre>
       </div>
-    </div>
-
-    <div id="t_cam" class="glass hide">
-      <h2>📸 Chụp ảnh nhanh từ Camera điện thoại</h2>
-      <div class="row">
-        <button onclick="snapCam('front')">Camera trước</button>
-        <button class="sec" onclick="snapCam('back')">Camera sau</button>
-      </div>
-      <div id="camOut" class="mut" style="margin-top:8px"></div>
     </div>
   </div>
 </div>
@@ -157,7 +143,7 @@ PANEL_HTML = r"""<!DOCTYPE html>
 <script>
 const $=id=>document.getElementById(id);
 function showTab(name,btn){
-  ['dl','files','exp','bots','cam'].forEach(t=>$('t_'+t).classList.toggle('hide',t!==name));
+  ['dl','files','exp','bots'].forEach(t=>$('t_'+t).classList.toggle('hide',t!==name));
   document.querySelectorAll('.tab').forEach(b=>{b.classList.remove('act');b.classList.add('sec')});
   btn.classList.add('act');btn.classList.remove('sec');
   if(name==='files')loadFiles();
@@ -178,11 +164,11 @@ async function doLogin(){
 async function refreshAll(){
   const r=await api('/api/status');const d=await r.json();
   $('statsGrid').innerHTML=`
-    <div class="stat"><div class="k">Pin</div><div class="v">${d.battery||'N/A'}</div></div>
+    <div class="stat"><div class="k">CPU / Load</div><div class="v">${d.cpu_load||'N/A'}</div></div>
     <div class="stat"><div class="k">RAM</div><div class="v">${d.ram||'N/A'}</div></div>
-    <div class="stat"><div class="k">Bộ nhớ trống</div><div class="v">${d.disk||'N/A'}</div></div>
+    <div class="stat"><div class="k">Ổ đĩa (/) trống</div><div class="v">${d.disk||'N/A'}</div></div>
     <div class="stat"><div class="k">Đang tải / Chờ</div><div class="v">${d.running} / ${d.queued}</div></div>
-    <div class="stat"><div class="k">Uptime máy</div><div class="v">${d.uptime||'N/A'}</div></div>`;
+    <div class="stat"><div class="k">Uptime VPS</div><div class="v">${d.uptime||'N/A'}</div></div>`;
 }
 async function sendDownload(){
   const url=$('dlUrl').value.trim(),mode=$('dlMode').value;
@@ -194,8 +180,8 @@ async function sendDownload(){
   refreshAll();
 }
 async function loadFiles(){
-  const root=$('rootSel').value,sub=$('subDir').value.trim();
-  const r=await api('/api/files?root='+encodeURIComponent(root)+'&sub='+encodeURIComponent(sub));
+  const sub=$('subDir').value.trim();
+  const r=await api('/api/files?sub='+encodeURIComponent(sub));
   const d=await r.json();
   if(!d.ok){$('fileList').innerHTML='<p class="mut">'+d.message+'</p>';return;}
   let h='';
@@ -208,21 +194,21 @@ async function loadFiles(){
     const isVid=/\.(mp4|webm|mkv|mov)$/i.test(f.name);
     const isAud=/\.(mp3|m4a|ogg|opus|wav)$/i.test(f.name);
     h+=`<div class="item"><span class="name">📄 ${f.name} <span class="mut">(${f.size_mb.toFixed(1)} MB)</span></span><div class="row">
-      ${isVid?`<button class="sec" onclick="playMedia('video','${root}','${enc}')">▶</button>`:''}
-      ${isAud?`<button class="sec" onclick="playMedia('audio','${root}','${enc}')">▶</button>`:''}
-      <a class="btn" href="/api/file?root=${root}&rel=${enc}" download>Tải</a>
-      <button class="red" onclick="delFile('${root}','${enc}')">Xóa</button>
+      ${isVid?`<button class="sec" onclick="playMedia('video','${enc}')">▶</button>`:''}
+      ${isAud?`<button class="sec" onclick="playMedia('audio','${enc}')">▶</button>`:''}
+      <a class="btn" href="/api/file?rel=${enc}" download>Tải</a>
+      <button class="red" onclick="delFile('${enc}')">Xóa</button>
     </div></div>`;
   });
   $('fileList').innerHTML=h||'<p class="mut">Thư mục trống.</p>';
 }
-function playMedia(type,root,enc){
-  const u=`/api/file?root=${root}&rel=${enc}&inline=1`;
+function playMedia(type,enc){
+  const u=`/api/file?rel=${enc}&inline=1`;
   $('playerBox').innerHTML=type==='video'?`<video controls autoplay src="${u}"></video>`:`<audio controls autoplay src="${u}"></audio>`;
 }
-async function delFile(root,enc){
+async function delFile(enc){
   if(!confirm('Xóa file này?'))return;
-  await api(`/api/file?root=${root}&rel=${enc}`,{method:'DELETE'});
+  await api(`/api/file?rel=${enc}`,{method:'DELETE'});
   loadFiles();
 }
 async function uploadFiles(files){
@@ -232,7 +218,7 @@ async function uploadFiles(files){
   for(const f of files)fd.append('file',f);
   const r=await api('/api/upload',{method:'POST',body:fd});
   const d=await r.json();
-  $('upMsg').textContent=d.ok?'✅ Đã lưu '+d.count+' file vào LAN_Uploads':'❌ '+(d.message||'Lỗi upload');
+  $('upMsg').textContent=d.ok?'✅ Đã lưu '+d.count+' file vào downloads/LAN_Uploads':'❌ '+(d.message||'Lỗi upload');
   loadFiles();
 }
 const dz=$('dropZone');
@@ -256,12 +242,13 @@ async function loadBots(){
   const r=await api('/api/bots');const d=await r.json();
   let h='';
   (d.bots||[]).forEach(b=>{
-    h+=`<div class="item"><span class="name">${b.running?'🟢':'⚪'} <b>${b.name}</b> <span class="mut">${b.running?'PID '+b.pid+' • '+b.rss_mb+'MB':'Đã dừng'}</span></span><div class="row">
+    const ico=b.kind==='systemd'?'⚙️':'🐍';
+    h+=`<div class="item"><span class="name">${b.running?'🟢':'⚪'} ${ico} <b>${b.name}</b> <span class="mut">${b.running?'PID '+b.pid+' • '+b.rss_mb+'MB':'Đã dừng'}</span></span><div class="row">
       <button class="sec" onclick="viewLog('${b.name}')">Log</button>
       ${b.running?`<button class="sec" onclick="botAct('${b.name}','restart')">Restart</button><button class="red" onclick="botAct('${b.name}','stop')">Dừng</button>`:`<button onclick="botAct('${b.name}','start')">Bật</button>`}
     </div></div>`;
   });
-  $('botList').innerHTML=h||'<p class="mut">Không có script .py phụ.</p>';
+  $('botList').innerHTML=h||'<p class="mut">Không có bot phụ hay systemd service nào.</p>';
 }
 async function botAct(name,action){
   await api('/api/bots/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,action})});
@@ -272,12 +259,6 @@ async function viewLog(name){
   $('logTitle').textContent='📜 Log: '+name;
   $('logPre').textContent=d.log||'';
   $('logBox').classList.remove('hide');
-}
-async function snapCam(cam){
-  $('camOut').textContent='Đang chụp '+cam+'...';
-  const r=await api('/api/camera?cam='+cam,{method:'POST'});
-  if(r.ok){const b=await r.blob();$('camOut').innerHTML=`<img class="snap" src="${URL.createObjectURL(b)}">`;}
-  else{$('camOut').textContent='❌ Không chụp được ảnh (kiểm tra Termux:API).';}
 }
 api('/api/status').then(()=>{ $('loginBox').classList.add('hide');$('app').classList.remove('hide');refreshAll(); }).catch(()=>{});
 </script>
@@ -306,13 +287,119 @@ def _safe_join(base_dir: str, rel_path: str) -> Optional[str]:
     return None
 
 
+def _stream_multipart_upload(rfile, content_length: int, boundary: bytes, dest_dir: str) -> int:
+    """Đọc multipart/form-data theo chunk 64 KB và ghi thẳng xuống đĩa (không nạp toàn bộ vào RAM)."""
+    if content_length <= 0 or not boundary:
+        return 0
+    chunk_size = 65536
+    first_delim = b"--" + boundary
+    delimiter = b"\r\n--" + boundary
+    remaining = content_length
+    buf = bytearray()
+    count = 0
+
+    def _read_more() -> bool:
+        nonlocal remaining
+        if remaining <= 0:
+            return False
+        to_read = min(chunk_size, remaining)
+        data = rfile.read(to_read)
+        if not data:
+            remaining = 0
+            return False
+        remaining -= len(data)
+        buf.extend(data)
+        return True
+
+    # Tìm boundary mở đầu
+    while True:
+        pos = buf.find(first_delim)
+        if pos != -1:
+            after = pos + len(first_delim)
+            while len(buf) < after + 2 and _read_more():
+                pass
+            if buf[after:after + 2] == b"--":
+                return 0
+            if buf[after:after + 2] == b"\r\n":
+                del buf[:after + 2]
+            else:
+                del buf[:after]
+            break
+        if len(buf) > len(first_delim) + 4:
+            del buf[:len(buf) - len(first_delim) - 4]
+        if not _read_more():
+            return 0
+
+    # Đọc từng part theo stream
+    while True:
+        sep_idx = buf.find(b"\r\n\r\n")
+        while sep_idx == -1:
+            if len(buf) > 65536:
+                return count
+            if not _read_more():
+                return count
+            sep_idx = buf.find(b"\r\n\r\n")
+
+        hdr_txt = bytes(buf[:sep_idx]).decode("utf-8", "ignore")
+        del buf[:sep_idx + 4]
+
+        m_fn = re.search(r'filename="([^"]+)"', hdr_txt)
+        out_f = None
+        if m_fn:
+            safe_n = os.path.basename(m_fn.group(1))
+            target = _safe_join(dest_dir, safe_n) if safe_n else None
+            if target:
+                out_f = open(target, "wb")
+
+        try:
+            while True:
+                pos = buf.find(delimiter)
+                if pos != -1:
+                    if out_f is not None and pos > 0:
+                        out_f.write(buf[:pos])
+                    if out_f is not None:
+                        out_f.close()
+                        out_f = None
+                        count += 1
+                    after = pos + len(delimiter)
+                    while len(buf) < after + 2 and _read_more():
+                        pass
+                    suffix = bytes(buf[after:after + 2])
+                    if suffix == b"--":
+                        return count
+                    if suffix == b"\r\n":
+                        del buf[:after + 2]
+                        break
+                    del buf[:after]
+                    break
+                keep = len(delimiter)
+                if len(buf) > keep:
+                    flush_n = len(buf) - keep
+                    if out_f is not None:
+                        out_f.write(buf[:flush_n])
+                    del buf[:flush_n]
+                if not _read_more():
+                    if out_f is not None:
+                        if buf:
+                            out_f.write(buf)
+                        out_f.close()
+                        out_f = None
+                        count += 1
+                    return count
+        finally:
+            if out_f is not None:
+                try:
+                    out_f.close()
+                except Exception:
+                    pass
+
+
 class WebControlServer:
     """Web Control Center bảo mật bằng PIN 4 số, auto-off 30 phút & Cloudflare Quick Tunnel."""
 
     def __init__(self, save_dir: str, port: int = 8765, idle_timeout_sec: int = 1800,
                  callbacks: Optional[Dict[str, Callable]] = None):
         self.save_dir = os.path.abspath(save_dir)
-        self.download_dir = os.path.abspath("/sdcard/Download")
         os.makedirs(self.save_dir, exist_ok=True)
         os.makedirs(os.path.join(self.save_dir, "LAN_Uploads"), exist_ok=True)
 
@@ -375,11 +462,6 @@ class WebControlServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def _root_path(self, root_name: str) -> str:
-                if root_name == "download" and os.path.isdir(srv.download_dir):
-                    return srv.download_dir
-                return srv.save_dir
-
             def _require_auth(self) -> bool:
                 if not srv._is_authed(self.headers):
                     self._send_json(401, {"ok": False, "message": "Unauthorized"})
@@ -407,7 +489,7 @@ class WebControlServer:
 
                 if path == "/api/status":
                     fn = srv.callbacks.get("status")
-                    info = fn() if fn else {"battery": "N/A", "ram": "N/A", "disk": "N/A", "running": 0, "queued": 0, "uptime": "N/A"}
+                    info = fn() if fn else {"cpu_load": "N/A", "ram": "N/A", "disk": "N/A", "running": 0, "queued": 0, "uptime": "N/A"}
                     self._send_json(200, info)
                     return
 
@@ -428,9 +510,8 @@ class WebControlServer:
                     return
 
                 if path == "/api/files":
-                    root_name = (qs.get("root") or ["botvideo"])[0]
                     sub = (qs.get("sub") or [""])[0]
-                    base = self._root_path(root_name)
+                    base = srv.save_dir
                     target = _safe_join(base, sub)
                     if not target or not os.path.isdir(target):
                         self._send_json(200, {"ok": False, "message": "Thư mục không tồn tại."})
@@ -450,10 +531,9 @@ class WebControlServer:
                     return
 
                 if path == "/api/file":
-                    root_name = (qs.get("root") or ["botvideo"])[0]
                     rel = (qs.get("rel") or [""])[0]
                     inline = (qs.get("inline") or ["0"])[0] == "1"
-                    target = _safe_join(self._root_path(root_name), rel)
+                    target = _safe_join(srv.save_dir, rel)
                     if not target or not os.path.isfile(target):
                         self.send_response(404)
                         self.end_headers()
@@ -464,9 +544,9 @@ class WebControlServer:
                     fname = os.path.basename(target)
 
                     rng = self.headers.get("Range")
-                    start, end = 0, fsize - 1
+                    start, end = 0, max(0, fsize - 1)
                     status = 200
-                    if rng and rng.startswith("bytes="):
+                    if fsize > 0 and rng and rng.startswith("bytes="):
                         m = re.match(r"bytes=(\d+)-(\d*)", rng)
                         if m:
                             start = int(m.group(1))
@@ -474,7 +554,7 @@ class WebControlServer:
                             end = min(end, fsize - 1)
                             if start <= end:
                                 status = 206
-                    length = end - start + 1
+                    length = (end - start + 1) if fsize > 0 else 0
                     self.send_response(status)
                     self.send_header("Content-Type", ctype)
                     self.send_header("Accept-Ranges", "bytes")
@@ -548,63 +628,29 @@ class WebControlServer:
                         self._send_json(400, {"ok": False, "message": "Không khả dụng."})
                     return
 
-                if path == "/api/camera":
-                    cam = (qs.get("cam") or ["front"])[0]
-                    fn = srv.callbacks.get("camera")
-                    if not fn:
-                        self.send_response(501)
-                        self.end_headers()
-                        return
-                    ok, img_path = fn(cam)
-                    if ok and img_path and os.path.exists(img_path):
-                        data = open(img_path, "rb").read()
-                        try:
-                            os.remove(img_path)
-                        except OSError:
-                            pass
-                        self.send_response(200)
-                        self.send_header("Content-Type", "image/jpeg")
-                        self.send_header("Content-Length", str(len(data)))
-                        self.end_headers()
-                        self.wfile.write(data)
-                    else:
-                        self.send_response(500)
-                        self.end_headers()
-                    return
-
                 if path == "/api/upload":
                     ctype = self.headers.get("Content-Type") or ""
                     dest_dir = os.path.join(srv.save_dir, "LAN_Uploads")
                     os.makedirs(dest_dir, exist_ok=True)
-                    count = 0
                     ln = int(self.headers.get("Content-Length") or 0)
-                    raw_body = self.rfile.read(ln) if ln > 0 else b""
+                    count = 0
                     if "multipart/form-data" in ctype and "boundary=" in ctype:
                         b_str = ctype.split("boundary=", 1)[1].split(";", 1)[0].strip().strip('"')
-                        boundary = b"--" + b_str.encode("utf-8", "ignore")
-                        for part in raw_body.split(boundary):
-                            if not part or part in (b"--", b"--\r\n"):
-                                continue
-                            sep_idx = part.find(b"\r\n\r\n")
-                            if sep_idx == -1:
-                                continue
-                            hdr_bytes = part[:sep_idx]
-                            data_bytes = part[sep_idx + 4:]
-                            if data_bytes.endswith(b"\r\n"):
-                                data_bytes = data_bytes[:-2]
-                            hdr_txt = hdr_bytes.decode("utf-8", "ignore")
-                            m_fn = re.search(r'filename="([^"]+)"', hdr_txt)
-                            if m_fn:
-                                safe_n = os.path.basename(m_fn.group(1))
-                                if safe_n:
-                                    with open(os.path.join(dest_dir, safe_n), "wb") as f:
-                                        f.write(data_bytes)
-                                    count += 1
+                        boundary = b_str.encode("utf-8", "ignore")
+                        count = _stream_multipart_upload(self.rfile, ln, boundary, dest_dir)
                     else:
                         raw_name = os.path.basename((qs.get("name") or [f"upload_{int(time.time())}"])[0])
-                        with open(os.path.join(dest_dir, raw_name), "wb") as f:
-                            f.write(raw_body)
-                        count = 1
+                        target = _safe_join(dest_dir, raw_name) if raw_name else None
+                        if target and ln >= 0:
+                            rem = ln
+                            with open(target, "wb") as f:
+                                while rem > 0:
+                                    chunk = self.rfile.read(min(65536, rem))
+                                    if not chunk:
+                                        break
+                                    f.write(chunk)
+                                    rem -= len(chunk)
+                            count = 1
                     self._send_json(200, {"ok": True, "count": count})
                     return
 
@@ -618,9 +664,8 @@ class WebControlServer:
                     self._send_json(404, {"ok": False})
                     return
                 qs = urllib.parse.parse_qs(parsed.query)
-                root_name = (qs.get("root") or ["botvideo"])[0]
                 rel = (qs.get("rel") or [""])[0]
-                target = _safe_join(self._root_path(root_name), rel)
+                target = _safe_join(srv.save_dir, rel)
                 if target and os.path.isfile(target):
                     try:
                         os.remove(target)

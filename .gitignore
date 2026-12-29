@@ -9,3 +9,6 @@ tmp_bot_video/
 *.bak
 __pycache__/
 *.pyc
+venv/
+.venv/
+downloads/

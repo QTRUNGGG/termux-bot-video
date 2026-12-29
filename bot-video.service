@@ -1,0 +1,20 @@
+[Unit]
+Description=VPS Super-Bot Video v5 (Telegram Media & Studio Bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/bot-video
+ExecStart=/root/bot-video/venv/bin/python3 -u /root/bot-video/bot_video.py
+Restart=always
+RestartSec=5
+Nice=5
+MemoryHigh=300M
+MemoryMax=420M
+OOMScoreAdjust=200
+Environment=TZ=Asia/Ho_Chi_Minh
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -23,6 +23,7 @@ ALLOWED_AGENT_ACTIONS = {
     "search_yt",
     "weather",
     "rates",
+    "vps_status",
     "phone_status",
     "remind",
     "expense",
@@ -191,9 +192,6 @@ def transcribe_audio(cfg: Dict[str, Any], audio_path: str) -> Tuple[bool, str]:
                 return False, f"Lỗi gọi Groq Whisper: {e}"
 
     # Fallback Gemini audio inline
-    size_mb = os.path.getsize(audio_path) / (1024 * 1024)
-    if size_mb > 15:
-        return False, "File âm thanh quá lớn (>15 MB) để gửi inline cho Gemini."
     with open(audio_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("ascii")
     mime = _guess_mime(audio_path, "audio/mpeg")
@@ -265,7 +263,7 @@ def validate_agent_plan(raw_json_str: str) -> List[Dict[str, Any]]:
 def plan_agent_actions(cfg: Dict[str, Any], user_text: str) -> Tuple[bool, List[Dict[str, Any]], str]:
     """Chuyển yêu cầu tiếng Việt tự nhiên thành kế hoạch chuỗi hành động JSON an toàn."""
     sys_prompt = (
-        "Bạn là bộ điều phối AI Agent cho bot Telegram trên Termux. "
+        "Bạn là bộ điều phối AI Agent cho bot Telegram trên VPS Linux. "
         "Chỉ trả về DUY NHẤT 1 mảng JSON các hành động từ danh sách cho phép:\n"
         "- {\"action\":\"download_best\",\"url\":\"...\"}\n"
         "- {\"action\":\"download_mp3\",\"query\":\"tên bài hoặc url\"}\n"
@@ -273,7 +271,7 @@ def plan_agent_actions(cfg: Dict[str, Any], user_text: str) -> Tuple[bool, List[
         "- {\"action\":\"search_yt\",\"query\":\"...\"}\n"
         "- {\"action\":\"weather\",\"city\":\"...\"}\n"
         "- {\"action\":\"rates\"}\n"
-        "- {\"action\":\"phone_status\"}\n"
+        "- {\"action\":\"vps_status\"}\n"
         "- {\"action\":\"remind\",\"time\":\"30m hoặc HH:MM\",\"text\":\"...\"}\n"
         "- {\"action\":\"expense\",\"amount\":35000,\"kind\":\"chi|thu\",\"note\":\"...\"}\n"
         "- {\"action\":\"note\",\"text\":\"...\"}\n"

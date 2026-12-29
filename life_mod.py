@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-life_mod.py — Trợ lý cá nhân & Tiện ích hằng ngày cho Termux Super-Bot v5:
+life_mod.py — Trợ lý cá nhân & Tiện ích hằng ngày cho VPS Super-Bot v5:
 - Sổ chi tiêu thông minh tiếng Việt (nhắn '35k cafe', '-120k đổ xăng', '+2tr lương')
 - Thời tiết (Open-Meteo miễn phí, không cần key)
 - Tỷ giá USD/VND, Vàng XAU, Crypto BTC/ETH/TON/SOL

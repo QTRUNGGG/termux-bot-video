@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-bot_video.py — Siêu Bot Media & Termux Studio v5 GOD-MODE.
+bot_video.py — Siêu Bot Media & VPS Linux Studio v5.
 Tích hợp đầy đủ:
   - Giao diện HTML Mini-App Dashboard 5 tab + Thẻ Preview giàu thông tin 2 tab + Bàn phím 8 nút
-  - Web Control Center (Dark Glassmorphism) + Cloudflare Quick Tunnel (4G, PIN 4 số, auto-off 30p)
+  - Web Control Center (Dark Glassmorphism, streaming upload 64 KB) + Cloudflare Quick Tunnel
   - Kho Lưu Trữ Telegram Không Giới Hạn (/vault — cắt 45MB + kiểm tra SHA-256)
-  - Mắt Thần Chống Trộm (/sentry — rút sạc/rung -> ảnh cam trước + GPS + mic 10s + còi hú)
+  - Gửi file không giới hạn qua curl -K - streaming + Local Bot API (TELEGRAM_API_BASE) + Auto-Fallback
   - Studio Media/Tài liệu (Sticker WebP/WebM, PDF nén/tách/gộp, DOCX->Podcast MP3, Speed/Rotate/Mute, FX)
   - Jukebox & Lyrics (/jukebox, /lyrics, /mixtape crossfade) + Tải hàng loạt từ file .txt
   - Trợ lý cá nhân SQLite (Chi tiêu tự nhiên '35k cafe', Ghi chú, Nhắc việc, Thời tiết, Tài chính, Bản tin 07:00)
-  - Quản lý Bot Python (~), Speedtest Cloudflare, Quét Wi-Fi LAN, Safe Shell & Macro, Canh web & RSS/YT
+  - Quản lý Bot song song (custom systemd service & Python đa thư mục), Speedtest, Safe Shell & Macro, Canh web & RSS/YT
   - Siêu AI tùy chọn (Gemini / Groq + Whisper + Vision + AI Agent điều phối chuỗi lệnh)
 """
 
@@ -54,13 +54,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "TELE_TOKEN": "",
     "ALLOWED_IDS": [],
     "ADMIN_IDS": [],
-    "MAX_CONCURRENT": 2,
+    "MAX_CONCURRENT": 1,
     "MAX_PLAYLIST_ITEMS": 10,
     "MAX_PHOTOS": 20,
-    "SAVE_DIR": "/sdcard/Download/BotVideo",
+    "SAVE_DIR": "downloads",
     "TMP_DIR": "tmp_bot_video",
     "COOKIES_FILE": "cookies.txt",
-    "TG_LIMIT_MB": 49.5,
+    "TG_LIMIT_MB": 0,
+    "TELEGRAM_API_BASE": "https://api.telegram.org",
+    "VAULT_CHUNK_MB": 45.0,
     "DOWNLOAD_TIMEOUT_SEC": 900,
     "PROGRESS_EDIT_INTERVAL_SEC": 2.5,
     "USE_ARIA2": True,
@@ -72,18 +74,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "GROQ_API_KEY": "",
     "AI_CHAT_MODE": False,
     "CITY": "Hà Nội",
-    "BATTERY_ALERT": True,
-    "OTP_FORWARD": False,
     "MORNING_BRIEFING": False,
-    "SENTRY_MODE": False,
     "WEB_PORT": 8765,
 }
 
 PERSISTED_KEYS = (
     "USE_ARIA2", "SPONSORBLOCK", "TTS_VOICE", "RCLONE_REMOTE",
     "LINK_PREVIEW", "GEMINI_API_KEY", "GROQ_API_KEY", "AI_CHAT_MODE",
-    "CITY", "BATTERY_ALERT", "OTP_FORWARD", "MORNING_BRIEFING",
-    "SENTRY_MODE", "WEB_PORT",
+    "CITY", "MORNING_BRIEFING", "WEB_PORT",
 )
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
@@ -159,17 +157,49 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
     else:
         _safe_write_json(config_path, DEFAULT_CONFIG, mode=0o600)
 
+    # Loại bỏ các khóa phần cứng Termux cũ nếu còn trong file config
+    for legacy_k in ("BATTERY_ALERT", "OTP_FORWARD", "SENTRY_MODE"):
+        cfg.pop(legacy_k, None)
+
     env_token = os.environ.get("BOT_VIDEO_TOKEN", "").strip()
     if env_token:
         cfg["TELE_TOKEN"] = env_token
 
+    env_limit = os.environ.get("TG_LIMIT_MB")
+    if env_limit is not None and env_limit.strip() != "":
+        try:
+            cfg["TG_LIMIT_MB"] = float(env_limit.strip())
+        except ValueError:
+            pass
+
+    env_api_base = os.environ.get("TELEGRAM_API_BASE", "").strip()
+    if env_api_base:
+        cfg["TELEGRAM_API_BASE"] = env_api_base
+
     cfg["TELE_TOKEN"] = str(cfg.get("TELE_TOKEN") or "").strip()
     cfg["ALLOWED_IDS"] = {int(x) for x in (cfg.get("ALLOWED_IDS") or []) if str(x).lstrip("-").isdigit()}
     cfg["ADMIN_IDS"] = {int(x) for x in (cfg.get("ADMIN_IDS") or []) if str(x).lstrip("-").isdigit()}
-    cfg["MAX_CONCURRENT"] = max(1, min(4, int(cfg.get("MAX_CONCURRENT") or 2)))
+    cfg["MAX_CONCURRENT"] = max(1, min(4, int(cfg.get("MAX_CONCURRENT") or 1)))
     cfg["MAX_PLAYLIST_ITEMS"] = max(1, min(50, int(cfg.get("MAX_PLAYLIST_ITEMS") or 10)))
     cfg["MAX_PHOTOS"] = max(1, min(50, int(cfg.get("MAX_PHOTOS") or 20)))
-    cfg["TG_LIMIT_MB"] = float(cfg.get("TG_LIMIT_MB") or 49.5)
+
+    raw_limit = cfg.get("TG_LIMIT_MB")
+    if raw_limit is None or str(raw_limit).strip() == "":
+        cfg["TG_LIMIT_MB"] = 0.0
+    else:
+        try:
+            cfg["TG_LIMIT_MB"] = max(0.0, float(raw_limit))
+        except (ValueError, TypeError):
+            cfg["TG_LIMIT_MB"] = 0.0
+
+    api_base = str(cfg.get("TELEGRAM_API_BASE") or "https://api.telegram.org").strip().rstrip("/")
+    cfg["TELEGRAM_API_BASE"] = api_base or "https://api.telegram.org"
+
+    try:
+        cfg["VAULT_CHUNK_MB"] = max(1.0, float(cfg.get("VAULT_CHUNK_MB") or 45.0))
+    except (ValueError, TypeError):
+        cfg["VAULT_CHUNK_MB"] = 45.0
+
     cfg["DOWNLOAD_TIMEOUT_SEC"] = max(60, int(cfg.get("DOWNLOAD_TIMEOUT_SEC") or 900))
     cfg["PROGRESS_EDIT_INTERVAL_SEC"] = max(1.0, float(cfg.get("PROGRESS_EDIT_INTERVAL_SEC") or 2.5))
     cfg["WEB_PORT"] = int(cfg.get("WEB_PORT") or 8765)
@@ -178,9 +208,11 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
     cfg["RCLONE_REMOTE"] = str(cfg.get("RCLONE_REMOTE") or "").strip()
     cfg["GEMINI_API_KEY"] = str(cfg.get("GEMINI_API_KEY") or "").strip()
     cfg["GROQ_API_KEY"] = str(cfg.get("GROQ_API_KEY") or "").strip()
-    for bk in ("USE_ARIA2", "SPONSORBLOCK", "LINK_PREVIEW", "AI_CHAT_MODE", "BATTERY_ALERT", "OTP_FORWARD", "MORNING_BRIEFING", "SENTRY_MODE"):
+    for bk in ("USE_ARIA2", "SPONSORBLOCK", "LINK_PREVIEW", "AI_CHAT_MODE", "MORNING_BRIEFING"):
         cfg[bk] = bool(cfg.get(bk, DEFAULT_CONFIG[bk]))
 
+    raw_save = str(cfg.get("SAVE_DIR") or "downloads").strip() or "downloads"
+    cfg["SAVE_DIR"] = raw_save if os.path.isabs(raw_save) else os.path.join(ROOT_DIR, raw_save)
     tmp_dir = str(cfg.get("TMP_DIR") or "tmp_bot_video")
     cfg["TMP_DIR_ABS"] = tmp_dir if os.path.isabs(tmp_dir) else os.path.join(ROOT_DIR, tmp_dir)
     cookies_file = str(cfg.get("COOKIES_FILE") or "cookies.txt")
@@ -385,27 +417,20 @@ def get_ffmpeg_diag() -> str:
     return "✅ Hoạt động" if get_tool_version(["ffprobe", "-version"]) else "❌ Thiếu ffprobe"
 
 
-def get_battery_text() -> str:
-    d = remote_mod.read_battery_dict()
-    if d and d.get("percentage") is not None:
-        temp = f", {d['temperature']}°C" if d.get("temperature") is not None else ""
-        return f"{d['percentage']}% ({d.get('status', '')}{temp})"
-    return "N/A (cần Termux:API)"
-
-
 def _ram_pct_and_text() -> Tuple[float, str]:
     try:
         mem: Dict[str, int] = {}
-        for line in open("/proc/meminfo", "r", encoding="utf-8"):
-            ps = line.split()
-            if len(ps) >= 2:
-                mem[ps[0].rstrip(":")] = int(ps[1])
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                ps = line.split()
+                if len(ps) >= 2:
+                    mem[ps[0].rstrip(":")] = int(ps[1])
         tot = mem.get("MemTotal", 0)
         avail = mem.get("MemAvailable", mem.get("MemFree", 0))
         if tot > 0:
-            used = tot - avail
+            used = max(0, tot - avail)
             pct = used * 100.0 / tot
-            return pct, f"{used / (1024**2):.1f}/{tot / (1024**2):.1f} GB ({pct:.0f}%)"
+            return pct, tools_mod._fmt_mem_pair(used, tot)
     except Exception:
         pass
     return 0.0, "N/A"
@@ -413,7 +438,7 @@ def _ram_pct_and_text() -> Tuple[float, str]:
 
 def _disk_pct_and_text() -> Tuple[float, str]:
     try:
-        du = shutil.disk_usage(ROOT_DIR)
+        du = shutil.disk_usage("/")
         used = du.total - du.free
         pct = used * 100.0 / du.total if du.total else 0.0
         return pct, f"{du.free / (1024**3):.1f}/{du.total / (1024**3):.1f} GB trống"
@@ -549,12 +574,47 @@ def upload_temp_host(file_path: str) -> Tuple[Optional[str], Optional[str]]:
 
 # ============================ TELEGRAM HTML CLIENT ============================
 
-class TelegramClient:
-    """Telegram Bot API Client hỗ trợ HTML mặc định + tự động fallback plain-text nếu lỗi parse."""
+def _curl_escape_cfg(val: str) -> str:
+    return (
+        str(val)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+    )
 
-    def __init__(self, token: str):
+
+def _curl_escape_form_quoted(val: str) -> str:
+    return str(val).replace("\\", "\\\\").replace('"', '\\"')
+
+
+class TelegramClient:
+    """Telegram Bot API Client hỗ trợ HTML, streaming upload (curl -K -) và Local Bot API Server."""
+
+    def __init__(self, token: str, api_base: str = "https://api.telegram.org"):
         self.token = token
-        self.base = f"https://api.telegram.org/bot{token}"
+        base_url = (api_base or "https://api.telegram.org").strip().rstrip("/")
+        if not base_url:
+            base_url = "https://api.telegram.org"
+        self.api_base = base_url
+        self.base = f"{base_url}/bot{token}"
+        self.file_base = f"{base_url}/file/bot{token}"
+
+    @staticmethod
+    def is_too_large_error(err: str) -> bool:
+        low = (err or "").lower()
+        if any(k in low for k in (
+            "request entity too large",
+            "entity too large",
+            "too large",
+            "too big",
+            "file is too big",
+            "http 413",
+            "code 413",
+        )):
+            return True
+        return bool(re.search(r'"error_code"\s*:\s*413\b|\b413\b', low))
 
     def _post(self, method: str, json_data: Optional[dict] = None, data: Optional[dict] = None,
               files: Optional[dict] = None, timeout: int = 20) -> Optional[dict]:
@@ -692,12 +752,88 @@ class TelegramClient:
         res = self._post("sendLocation", json_data={"chat_id": chat_id, "latitude": lat, "longitude": lon}, timeout=15)
         return (res.get("result") or {}).get("message_id") if (res and res.get("ok")) else None
 
+    def _extract_file_id(self, res_obj: Dict[str, Any]) -> Optional[str]:
+        for key in ("document", "video", "audio", "animation"):
+            if isinstance(res_obj.get(key), dict):
+                return res_obj[key].get("file_id")
+        return None
+
+    def _send_media_curl(self, endpoint: str, field: str, file_path: str,
+                         data: Dict[str, Any], thumb_path: Optional[str],
+                         timeout: int) -> Tuple[int, Optional[dict], str]:
+        """Streaming multipart upload qua curl -K - (ẩn token khỏi ps, không nạp file vào RAM)."""
+        url = f"{self.base}/{endpoint}"
+        lines = [
+            f'url = "{_curl_escape_cfg(url)}"',
+            f'max-time = {int(timeout)}',
+            "silent",
+            "show-error",
+            'write-out = "\\n%{http_code}"',
+        ]
+        for k, v in data.items():
+            lines.append(f'form-string = "{_curl_escape_cfg(f"{k}={v}")}"')
+
+        abs_file = os.path.abspath(file_path)
+        fname = os.path.basename(abs_file) or "media"
+        file_form = f'{field}=@"{_curl_escape_form_quoted(abs_file)}";filename="{_curl_escape_form_quoted(fname)}"'
+        lines.append(f'form = "{_curl_escape_cfg(file_form)}"')
+
+        if thumb_path and os.path.exists(thumb_path):
+            abs_thumb = os.path.abspath(thumb_path)
+            thumb_form = f'thumbnail=@"{_curl_escape_form_quoted(abs_thumb)}";filename="thumb.jpg";type=image/jpeg'
+            lines.append(f'form = "{_curl_escape_cfg(thumb_form)}"')
+
+        cfg_stdin = "\n".join(lines) + "\n"
+        proc = subprocess.run(
+            ["curl", "-K", "-"],
+            input=cfg_stdin,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 30,
+        )
+        raw_out = proc.stdout or ""
+        body_part, sep, code_str = raw_out.rpartition("\n")
+        if sep and code_str.strip().isdigit():
+            http_code = int(code_str.strip())
+            body_text = body_part
+        else:
+            http_code = 0
+            body_text = raw_out
+        if proc.returncode != 0 and http_code == 0:
+            return 0, None, (proc.stderr or body_text or f"curl exit {proc.returncode}")[:240]
+        try:
+            j = json.loads(body_text) if body_text.strip() else {}
+        except Exception:
+            j = {}
+        err_src = body_text or proc.stderr or ""
+        if http_code == 413 and not j.get("ok"):
+            return 413, j, f"HTTP 413: {err_src[:200]}"
+        return http_code, j, err_src[:200]
+
     def _send_media(self, endpoint: str, field: str, chat_id: int, file_path: str,
                     extra_data: Dict[str, Any], thumb_path: Optional[str] = None,
-                    parse_mode: Optional[str] = "HTML", timeout: int = 360) -> Tuple[bool, str, Optional[str]]:
-        data = {"chat_id": chat_id, **extra_data}
+                    parse_mode: Optional[str] = "HTML", timeout: int = 1800) -> Tuple[bool, str, Optional[str]]:
+        data: Dict[str, Any] = {"chat_id": chat_id, **extra_data}
         if parse_mode and data.get("caption"):
             data["parse_mode"] = parse_mode
+
+        if shutil.which("curl"):
+            try:
+                http_code, j, raw_err = self._send_media_curl(endpoint, field, file_path, data, thumb_path, timeout)
+                if parse_mode and self._is_parse_error(j):
+                    data.pop("parse_mode", None)
+                    data["caption"] = ui_mod.strip_html_tags(str(data.get("caption") or ""))[:1024]
+                    http_code, j, raw_err = self._send_media_curl(endpoint, field, file_path, data, thumb_path, timeout)
+                if 200 <= http_code < 300 and isinstance(j, dict) and j.get("ok"):
+                    return True, "", self._extract_file_id(j.get("result") or {})
+                err_msg = str((j or {}).get("description") or raw_err or f"HTTP {http_code}")
+                if http_code == 413 and "413" not in err_msg:
+                    err_msg = f"HTTP 413: {err_msg}"
+                return False, err_msg[:220], None
+            except Exception as e:
+                return False, str(e), None
+
+        # Fallback requests.post nếu thiếu curl
         files_open = []
         try:
             mf = open(file_path, "rb")
@@ -718,14 +854,11 @@ class TelegramClient:
                 r = requests.post(f"{self.base}/{endpoint}", data=data, files=files, timeout=timeout)
                 j = r.json() if r.content else {}
             if r.ok and j.get("ok"):
-                res_obj = j.get("result") or {}
-                fid = None
-                for key in ("document", "video", "audio", "animation"):
-                    if isinstance(res_obj.get(key), dict):
-                        fid = res_obj[key].get("file_id")
-                        break
-                return True, "", fid
-            return False, (r.text or "")[:200], None
+                return True, "", self._extract_file_id(j.get("result") or {})
+            err_msg = str(j.get("description") or r.text or f"HTTP {r.status_code}")
+            if r.status_code == 413 and "413" not in err_msg:
+                err_msg = f"HTTP 413: {err_msg}"
+            return False, err_msg[:220], None
         except Exception as e:
             return False, str(e), None
         finally:
@@ -745,7 +878,7 @@ class TelegramClient:
             d["width"], d["height"] = width, height
         if duration:
             d["duration"] = duration
-        ok, err, _ = self._send_media("sendVideo", "video", chat_id, file_path, d, thumb_path=thumb_path)
+        ok, err, _ = self._send_media("sendVideo", "video", chat_id, file_path, d, thumb_path=thumb_path, timeout=1800)
         return ok, err
 
     def send_audio(self, chat_id: int, file_path: str, caption: str = "",
@@ -760,7 +893,7 @@ class TelegramClient:
             d["performer"] = performer[:128]
         if duration:
             d["duration"] = duration
-        ok, err, _ = self._send_media("sendAudio", "audio", chat_id, file_path, d, thumb_path=thumb_path)
+        ok, err, _ = self._send_media("sendAudio", "audio", chat_id, file_path, d, thumb_path=thumb_path, timeout=1800)
         return ok, err
 
     def send_animation(self, chat_id: int, file_path: str, caption: str = "",
@@ -773,7 +906,7 @@ class TelegramClient:
             d["width"], d["height"] = width, height
         if duration:
             d["duration"] = duration
-        ok, err, _ = self._send_media("sendAnimation", "animation", chat_id, file_path, d, timeout=240)
+        ok, err, _ = self._send_media("sendAnimation", "animation", chat_id, file_path, d, timeout=1800)
         return ok, err
 
     def send_document(self, chat_id: int, file_path: str, caption: str = "") -> Tuple[bool, str]:
@@ -784,7 +917,7 @@ class TelegramClient:
         d: Dict[str, Any] = {}
         if caption:
             d["caption"] = caption[:1024]
-        return self._send_media("sendDocument", "document", chat_id, file_path, d, timeout=360)
+        return self._send_media("sendDocument", "document", chat_id, file_path, d, timeout=1800)
 
     def send_photo_group(self, chat_id: int, image_paths: List[str], caption: str = "") -> Tuple[bool, str]:
         if not image_paths:
@@ -820,17 +953,30 @@ class TelegramClient:
         return bool(res and res.get("ok"))
 
     def download_tg_file(self, file_id: str, dest_path: str) -> Tuple[bool, str]:
-        res = self._post("getFile", json_data={"file_id": file_id}, timeout=15)
+        res = self._post("getFile", json_data={"file_id": file_id}, timeout=20)
         if not res or not res.get("ok"):
-            return False, "Không lấy được thông tin file từ Telegram"
-        file_path = (res.get("result") or {}).get("file_path")
+            desc = str((res or {}).get("description") or "Không lấy được thông tin file từ Telegram")
+            return False, desc
+        file_path = str((res.get("result") or {}).get("file_path") or "").strip()
         if not file_path:
             return False, "Thiếu file_path"
-        url = f"https://api.telegram.org/file/bot{self.token}/{file_path}"
+        tmp = dest_path + ".tmp"
+        # Hỗ trợ Local Bot API Server chế độ --local (trả đường dẫn file cục bộ)
+        if os.path.isabs(file_path) and os.path.isfile(file_path):
+            try:
+                shutil.copyfile(file_path, tmp)
+                os.replace(tmp, dest_path)
+                try:
+                    os.chmod(dest_path, 0o600)
+                except OSError:
+                    pass
+                return True, ""
+            except Exception as e:
+                return False, f"Lỗi copy file cục bộ Local Bot API: {e}"
+        url = f"{self.file_base}/{file_path.lstrip('/')}"
         try:
-            with requests.get(url, stream=True, timeout=120) as r:
+            with requests.get(url, stream=True, timeout=600) as r:
                 r.raise_for_status()
-                tmp = dest_path + ".tmp"
                 with open(tmp, "wb") as f:
                     for chunk in r.iter_content(chunk_size=131072):
                         if chunk:
@@ -853,8 +999,8 @@ MODE_LABELS = {
     "480": "⚡ Video 480p",
     "small": "📦 Video <50MB",
     "mp3": "🎵 Audio (MP3)",
-    "save_best": "💾 Lưu máy (Video)",
-    "save_mp3": "💾 Lưu máy (MP3)",
+    "save_best": "💾 Lưu VPS (Video)",
+    "save_mp3": "💾 Lưu VPS (MP3)",
     "photo": "🖼 Ảnh / Slideshow",
     "pl_vid": "📋 Playlist (Video)",
     "pl_mp3": "📋 Playlist (MP3)",
@@ -864,7 +1010,7 @@ MODE_LABELS = {
     "thumb": "🖼 Ảnh bìa gốc HD",
     "spotify": "🟢 Spotify (MP3 + Bìa HD)",
     "aria": "🚀 aria2c 16 luồng",
-    "aria_save": "🚀 aria2c → Lưu máy",
+    "aria_save": "🚀 aria2c → Lưu VPS",
     "vault_put": "♾️ Cất Kho Vault",
     "vault_get": "📥 Khôi phục từ Vault",
     "fx_bass": "🔊 Bass Boost",
@@ -1108,7 +1254,7 @@ class DownloadManager:
         except OSError as e:
             self._upd(
                 job,
-                f"<b>❌ Không tạo được thư mục:</b> {ui_mod.code(save_dir)}\n{ui_mod.esc(e)}\n💡 Chạy <code>termux-setup-storage</code> trong Termux.",
+                f"<b>❌ Không tạo được thư mục:</b> {ui_mod.code(save_dir)}\n{ui_mod.esc(e)}",
                 reply_markup={"inline_keyboard": []},
             )
             return None
@@ -1119,14 +1265,9 @@ class DownloadManager:
             dest = os.path.join(save_dir, f"{base}_{int(time.time()) % 10000}{ext}")
         shutil.move(file_path, dest)
         sz = os.path.getsize(dest) / (1024 * 1024)
-        if shutil.which("termux-media-scan"):
-            try:
-                subprocess.run(["termux-media-scan", dest], capture_output=True, timeout=15)
-            except Exception:
-                pass
         self._upd(
             job,
-            f"<b>✅ Đã lưu vào máy ({sz:.1f} MB)!</b>\n📂 {ui_mod.code(dest)}",
+            f"<b>✅ Đã lưu trên VPS ({sz:.1f} MB)!</b>\n📂 {ui_mod.code(dest)}",
             reply_markup={"inline_keyboard": []},
         )
         return dest
@@ -1137,9 +1278,10 @@ class DownloadManager:
             return False
         work_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"vlt_{job.job_id}")
         os.makedirs(work_dir, exist_ok=True)
+        chunk_mb = float(self.cfg.get("VAULT_CHUNK_MB") or 45.0)
         try:
-            self._upd(job, "<b>♾️ Đang cắt mảnh 45MB &amp; tính SHA-256...</b>", reply_markup=self._cancel_markup(job.job_id))
-            digest, total_bytes, chunks = studio_mod.split_file_for_vault(file_path, work_dir, chunk_mb=45.0)
+            self._upd(job, f"<b>♾️ Đang cắt mảnh {chunk_mb:g} MB &amp; tính SHA-256...</b>", reply_markup=self._cancel_markup(job.job_id))
+            digest, total_bytes, chunks = studio_mod.split_file_for_vault(file_path, work_dir, chunk_mb=chunk_mb)
             if not chunks:
                 self._upd(job, "<b>❌ File trống, không thể cất vào Vault.</b>", reply_markup={"inline_keyboard": []})
                 return False
@@ -1164,11 +1306,131 @@ class DownloadManager:
                     f"💾 Dung lượng: {ui_mod.code(f'{mb:.1f} MB')} ({len(chunk_ids)} mảnh)",
                     f"🔐 SHA-256: {ui_mod.code(digest[:16] + '...')}",
                 ]),
-                reply_markup={"inline_keyboard": [[{"text": "📥 Khôi phục về máy", "callback_data": f"vget:{vid}"}, {"text": "🗑 Xóa Vault", "callback_data": f"vdel:{vid}"}]]},
+                reply_markup={"inline_keyboard": [[{"text": "📥 Khôi phục về VPS", "callback_data": f"vget:{vid}"}, {"text": "🗑 Xóa Vault", "callback_data": f"vdel:{vid}"}]]},
             )
             return True
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _fallback_deliver(self, job: DownloadJob, file_path: str, title: str = "",
+                          is_audio: bool = False, is_doc: bool = False,
+                          hist_mode: Optional[str] = None, hist_url: Optional[str] = None,
+                          keep_source: bool = False) -> bool:
+        """Chuỗi auto-fallback khi vượt giới hạn Telegram: Rclone Cloud -> Host tạm -> downloads/."""
+        size_mb = os.path.getsize(file_path) / (1024 * 1024)
+        disp_title = title or os.path.splitext(os.path.basename(file_path))[0]
+        rec_url = hist_url or job.url
+
+        rclone_dest = str(self.cfg.get("RCLONE_REMOTE") or "").strip()
+        if rclone_dest and tools_mod.has_rclone():
+            self._upd(job, f"<b>☁️ File {size_mb:.1f} MB → Rclone Cloud ({ui_mod.esc(rclone_dest)})...</b>", reply_markup={"inline_keyboard": []})
+            link, nguon = tools_mod.upload_rclone_cloud(file_path, rclone_dest)
+            if link:
+                self.tg.send_text(
+                    job.chat_id,
+                    f"<b>✅ Tải xong ({size_mb:.1f} MB)</b>\n"
+                    + ui_mod.quote([f"📌 {ui_mod.esc(disp_title[:140])}" if disp_title else "", f"🔗 {link}", f"☁️ {ui_mod.esc(nguon)}"]),
+                    disable_preview=False,
+                )
+                if self.history and hist_mode:
+                    self.history.add(job.chat_id, hist_mode, rec_url, title=disp_title, size_mb=size_mb)
+                return True
+
+        self._upd(job, f"<b>☁️ File {size_mb:.1f} MB vượt giới hạn TG</b> — đang upload host tạm...", reply_markup={"inline_keyboard": []})
+        link, nguon = upload_temp_host(file_path)
+        if link:
+            kb = {"inline_keyboard": [[{"text": "♾️ Cất vĩnh viễn vào Vault", "callback_data": "ui:vault"}]]}
+            self.tg.send_text(
+                job.chat_id,
+                f"<b>✅ Tải xong ({size_mb:.1f} MB)!</b>\n"
+                + ui_mod.quote([f"📌 {ui_mod.esc(disp_title[:140])}" if disp_title else "", f"🔗 {link}", f"☁️ Nguồn: {ui_mod.esc(nguon)}"]),
+                reply_markup=kb, disable_preview=False,
+            )
+            if self.history and hist_mode:
+                self.history.add(job.chat_id, hist_mode, rec_url, title=disp_title, size_mb=size_mb)
+            return True
+
+        if keep_source:
+            self._upd(
+                job,
+                f"<b>⚠️ File {size_mb:.1f} MB vượt giới hạn Telegram</b> — đã giữ sẵn trên VPS:\n📂 {ui_mod.code(file_path)}",
+                reply_markup={"inline_keyboard": []},
+            )
+            if self.history and hist_mode:
+                self.history.add(job.chat_id, hist_mode, rec_url, title=disp_title, size_mb=size_mb)
+            return True
+
+        dest = self._save_to_device(job, file_path, title=disp_title, is_audio=is_audio, is_doc=is_doc)
+        if dest and self.history and hist_mode:
+            self.history.add(job.chat_id, hist_mode, rec_url, title=disp_title, size_mb=os.path.getsize(dest) / (1024 * 1024))
+        return bool(dest)
+
+    def _send_media_or_fallback(self, job: DownloadJob, kind: str, file_path: str,
+                                caption: str = "", title: str = "", performer: str = "",
+                                duration: Optional[int] = None, width: Optional[int] = None,
+                                height: Optional[int] = None, thumb_path: Optional[str] = None,
+                                is_audio: bool = False, is_doc: bool = False,
+                                hist_mode: Optional[str] = None, hist_url: Optional[str] = None,
+                                keep_source: bool = False) -> Tuple[bool, str]:
+        """
+        Thống nhất gửi file không giới hạn cho mọi luồng:
+          - TG_LIMIT_MB <= 0 hoặc size_mb <= TG_LIMIT_MB -> stream upload tới TELEGRAM_API_BASE
+          - Gặp lỗi 413 / too large / too big (hoặc vượt TG_LIMIT_MB > 0) -> auto-fallback
+            Rclone Cloud -> upload_temp_host -> lưu thư mục downloads/
+        """
+        size_mb = os.path.getsize(file_path) / (1024 * 1024)
+        limit_mb = float(self.cfg.get("TG_LIMIT_MB") or 0.0)
+        disp_title = title or os.path.splitext(os.path.basename(file_path))[0]
+
+        if limit_mb <= 0 or size_mb <= limit_mb:
+            self._upd(job, f"<b>📤 Đang gửi lên Telegram</b> ({size_mb:.1f} MB)...", reply_markup={"inline_keyboard": []})
+            action_map = {"video": "upload_video", "audio": "upload_audio", "animation": "upload_video", "document": "upload_document"}
+            self.tg.send_action(job.chat_id, action_map.get(kind, "upload_document"))
+            if kind == "video":
+                ok, err = self.tg.send_video(job.chat_id, file_path, caption=caption, width=width, height=height, duration=duration, thumb_path=thumb_path)
+            elif kind == "audio":
+                ok, err = self.tg.send_audio(job.chat_id, file_path, caption=caption, title=title, performer=performer, duration=duration, thumb_path=thumb_path)
+            elif kind == "animation":
+                ok, err = self.tg.send_animation(job.chat_id, file_path, caption=caption, width=width, height=height, duration=duration)
+            else:
+                ok, err = self.tg.send_document(job.chat_id, file_path, caption=caption)
+
+            if ok:
+                if self.history and hist_mode:
+                    self.history.add(job.chat_id, hist_mode, hist_url or job.url, title=disp_title, size_mb=size_mb)
+                return True, ""
+
+            if self.tg.is_too_large_error(err):
+                ok_fb = self._fallback_deliver(
+                    job, file_path, title=disp_title, is_audio=is_audio or kind == "audio",
+                    is_doc=is_doc or kind == "document", hist_mode=hist_mode, hist_url=hist_url,
+                    keep_source=keep_source,
+                )
+                return ok_fb, "" if ok_fb else err
+
+            return False, err
+
+        ok_fb = self._fallback_deliver(
+            job, file_path, title=disp_title, is_audio=is_audio or kind == "audio",
+            is_doc=is_doc or kind == "document", hist_mode=hist_mode, hist_url=hist_url,
+            keep_source=keep_source,
+        )
+        return ok_fb, "" if ok_fb else "Không gửi được qua fallback."
+
+    def send_saved_file(self, chat_id: int, file_path: str) -> None:
+        """Gửi file từ /files qua _send_media_or_fallback (không xóa/di chuyển file gốc khi fallback)."""
+        mid = self.tg.send_text(chat_id, f"<b>📤 Đang gửi:</b> {ui_mod.esc(os.path.basename(file_path))}...")
+        dummy = DownloadJob(f"fs_{int(time.time() * 1000)}", chat_id, mid, f"file://{file_path}", "files")
+        ok, err = self._send_media_or_fallback(
+            dummy, "document", file_path,
+            caption=f"📄 {ui_mod.esc(os.path.basename(file_path))}",
+            title=os.path.splitext(os.path.basename(file_path))[0],
+            is_doc=True, keep_source=True,
+        )
+        if ok:
+            self.tg.delete_message(chat_id, mid)
+        else:
+            self._upd(dummy, f"<b>❌ Gửi file lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
 
     def _deliver_file(self, job: DownloadJob, job_dir: str, file_path: str,
                       is_audio: bool, save_only: bool, prefix: str = "") -> bool:
@@ -1200,46 +1462,24 @@ class DownloadManager:
         parts.append(" • ".join(bits))
         caption = "\n".join(parts)
 
-        if size_mb <= self.cfg["TG_LIMIT_MB"]:
-            self._upd(job, f"<b>📤 Đang gửi lên Telegram</b> ({size_mb:.1f} MB)...", reply_markup={"inline_keyboard": []})
-            self.tg.send_action(job.chat_id, "upload_audio" if is_audio else "upload_video")
-            if is_audio:
-                ok, err = self.tg.send_audio(job.chat_id, file_path, caption=caption, title=title, performer=uploader, duration=dur_int, thumb_path=thumb)
-            else:
-                ok, err = self.tg.send_video(job.chat_id, file_path, caption=caption, width=int(w) if w else None, height=int(h) if h else None, duration=dur_int, thumb_path=thumb)
-            if ok:
-                if self.history:
-                    self.history.add(job.chat_id, job.mode, meta.get("webpage_url") or job.url, title=title, size_mb=size_mb)
-                return True
+        ok, err = self._send_media_or_fallback(
+            job,
+            "audio" if is_audio else "video",
+            file_path,
+            caption=caption,
+            title=title,
+            performer=uploader,
+            duration=dur_int,
+            width=int(w) if w else None,
+            height=int(h) if h else None,
+            thumb_path=thumb,
+            is_audio=is_audio,
+            hist_mode=job.mode,
+            hist_url=meta.get("webpage_url") or job.url,
+        )
+        if not ok:
             self.tg.send_text(job.chat_id, f"<b>❌ Gửi Telegram lỗi:</b> {ui_mod.esc(err)}")
             return False
-
-        # > 50MB: Ưu tiên Rclone Cloud -> Vault Telegram (nếu bật DB) -> Host tạm -> Lưu máy
-        rclone_dest = self.cfg.get("RCLONE_REMOTE", "").strip()
-        if rclone_dest and tools_mod.has_rclone():
-            self._upd(job, f"<b>☁️ File {size_mb:.1f} MB → Rclone Cloud ({ui_mod.esc(rclone_dest)})...</b>", reply_markup={"inline_keyboard": []})
-            link, nguon = tools_mod.upload_rclone_cloud(file_path, rclone_dest)
-            if link:
-                self.tg.send_text(job.chat_id, f"<b>✅ Tải xong ({size_mb:.1f} MB)</b>\n" + ui_mod.quote([f"🔗 {link}", f"☁️ {ui_mod.esc(nguon)}"]), disable_preview=False)
-                if self.history:
-                    self.history.add(job.chat_id, job.mode, meta.get("webpage_url") or job.url, title=title, size_mb=size_mb)
-                return True
-
-        self._upd(job, f"<b>☁️ File nặng {size_mb:.1f} MB (&gt;50 MB)</b> — đang upload host tạm...", reply_markup={"inline_keyboard": []})
-        link, nguon = upload_temp_host(file_path)
-        if link:
-            kb = {"inline_keyboard": [[{"text": "♾️ Cất vĩnh viễn vào Vault", "callback_data": "ui:vault"}]]}
-            self.tg.send_text(
-                job.chat_id,
-                f"<b>✅ Tải xong ({size_mb:.1f} MB)!</b>\n"
-                + ui_mod.quote([f"📌 {ui_mod.esc(title[:140])}" if title else "", f"🔗 {link}", f"☁️ Nguồn: {ui_mod.esc(nguon)}"]),
-                reply_markup=kb, disable_preview=False,
-            )
-            if self.history:
-                self.history.add(job.chat_id, job.mode, meta.get("webpage_url") or job.url, title=title, size_mb=size_mb)
-            return True
-
-        self._save_to_device(job, file_path, title=title, is_audio=is_audio)
         return True
 
     def _run_ytdlp_with_progress(self, job: DownloadJob, cmd: List[str], header: str) -> Tuple[int, List[str], List[str]]:
@@ -1301,7 +1541,7 @@ class DownloadManager:
             if self.cfg.get("SPONSORBLOCK"):
                 extra_post.extend(["--sponsorblock-remove", "sponsor,selfpromo"])
         turbo = tools_mod.build_turbo_ytdlp_args(self.cfg)
-        hdr = f"⏳ {label}" + (" ⚡8x" if turbo else "")
+        hdr = f"⏳ {label}" + (" ⚡4x" if turbo else "")
         try:
             cmd = [
                 "yt-dlp", "--no-playlist", "--newline", "--no-warnings",
@@ -1482,9 +1722,13 @@ class DownloadManager:
                     self._upd(job, "<b>❌ Không tải được đoạn video tạo GIF.</b>", reply_markup={"inline_keyboard": []})
                 return
             out_gif = os.path.join(job_dir, "out_gif.mp4")
-            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", fps[-1], "-an", "-vf", "scale='min(480,iw)':-2:flags=lanczos,fps=15", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_gif], check=True, timeout=180)
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", fps[-1], "-an", "-vf", "scale='min(480,iw)':-2:flags=lanczos,fps=15", "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_gif], check=True, timeout=180)
             pr = probe_media_info(out_gif)
-            ok, err = self.tg.send_animation(job.chat_id, out_gif, caption="🎞 GIF lặp mượt", width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"))
+            ok, err = self._send_media_or_fallback(
+                job, "animation", out_gif, caption="🎞 GIF lặp mượt",
+                title=f"gif_{job.job_id}", width=pr.get("width"), height=pr.get("height"),
+                duration=pr.get("duration"),
+            )
             if ok:
                 self.tg.delete_message(job.chat_id, job.msg_id)
             else:
@@ -1592,10 +1836,12 @@ class DownloadManager:
             dur = probe_media_info(final_fp).get("duration")
             sz = os.path.getsize(final_fp) / (1024 * 1024)
             cap = f"<b>🟢 {ui_mod.esc(title)}</b>\n👤 {ui_mod.esc(artist or 'Spotify')} • {ui_mod.fmt_duration(dur)} • {sz:.1f} MB"
-            ok, err = self.tg.send_audio(job.chat_id, final_fp, caption=cap, title=title, performer=artist or "Spotify", duration=dur, thumb_path=thumb)
+            ok, err = self._send_media_or_fallback(
+                job, "audio", final_fp, caption=cap, title=title,
+                performer=artist or "Spotify", duration=dur, thumb_path=thumb,
+                is_audio=True, hist_mode="spotify", hist_url=job.url,
+            )
             if ok:
-                if self.history:
-                    self.history.add(job.chat_id, "spotify", job.url, title=disp, size_mb=sz)
                 self.tg.delete_message(job.chat_id, job.msg_id)
             else:
                 self._upd(job, f"<b>❌ Gửi nhạc lỗi:</b> {ui_mod.esc(err)}", reply_markup={"inline_keyboard": []})
@@ -1611,7 +1857,7 @@ class DownloadManager:
                 rc, _, logs = self._run_ytdlp_with_progress(job, cmd, "🚀 aria2c 16 luồng")
             else:
                 if job.url.lower().startswith("magnet:"):
-                    self._upd(job, "<b>❌ Link Magnet cần cài aria2:</b> <code>pkg install aria2</code>", reply_markup={"inline_keyboard": []})
+                    self._upd(job, "<b>❌ Link Magnet cần cài aria2:</b> <code>sudo apt install -y aria2</code>", reply_markup={"inline_keyboard": []})
                     return
                 proc = subprocess.Popen(["curl", "-fL", "--max-time", "900", "-O", "-J", job.url], cwd=job_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 job.set_proc(proc)
@@ -1627,10 +1873,15 @@ class DownloadManager:
                 return
             fp, fname = files[0], os.path.basename(files[0])
             sz = os.path.getsize(fp) / (1024 * 1024)
-            if job.mode == "aria_save" or sz > self.cfg["TG_LIMIT_MB"]:
+            if job.mode == "aria_save":
                 self._save_to_device(job, fp, title=os.path.splitext(fname)[0])
                 return
-            ok, err = self.tg.send_document(job.chat_id, fp, caption=f"<b>📦 {ui_mod.esc(fname)}</b> ({sz:.1f} MB)")
+            ok, err = self._send_media_or_fallback(
+                job, "document", fp,
+                caption=f"<b>📦 {ui_mod.esc(fname)}</b> ({sz:.1f} MB)",
+                title=os.path.splitext(fname)[0], is_doc=True,
+                hist_mode="aria", hist_url=job.url,
+            )
             if ok:
                 self.tg.delete_message(job.chat_id, job.msg_id)
             else:
@@ -1690,7 +1941,7 @@ class DownloadManager:
                 pp = os.path.join(job_dir, f"part_{idx:03d}")
                 ok, err = self.tg.download_tg_file(fid, pp)
                 if not ok:
-                    self._upd(job, f"<b>❌ Tải mảnh {idx} thất bại:</b> {ui_mod.esc(err)}\n💡 Bot API giới hạn tải ngược mảnh &lt;= 20MB; nếu mảnh lớn hơn hãy tải trực tiếp các tin mảnh phía trên.", reply_markup={"inline_keyboard": []})
+                    self._upd(job, f"<b>❌ Tải mảnh {idx} thất bại:</b> {ui_mod.esc(err)}\n💡 Bot API chuẩn giới hạn getFile; dùng Local Bot API Server (<code>TELEGRAM_API_BASE</code>) để tải mảnh lớn tự động.", reply_markup={"inline_keyboard": []})
                     return
                 part_paths.append(pp)
             vault_dir = os.path.join(self.cfg["SAVE_DIR"], "Vault")
@@ -1756,7 +2007,13 @@ class DownloadManager:
             subprocess.run(ff_cmd, capture_output=True, text=True, timeout=300, check=True)
             sz = os.path.getsize(out_mp3) / (1024 * 1024)
             dur = probe_media_info(out_mp3).get("duration")
-            ok, err = self.tg.send_audio(job.chat_id, out_mp3, caption=f"<b>{ui_mod.esc(fx_label)}</b>\n📌 {ui_mod.esc(title[:120])} • {sz:.1f} MB", title=f"{title} [{fx_key.upper()}]", duration=dur, thumb_path=prepare_thumbnail(job_dir, src_fp))
+            ok, err = self._send_media_or_fallback(
+                job, "audio", out_mp3,
+                caption=f"<b>{ui_mod.esc(fx_label)}</b>\n📌 {ui_mod.esc(title[:120])} • {sz:.1f} MB",
+                title=f"{title} [{fx_key.upper()}]", duration=dur,
+                thumb_path=prepare_thumbnail(job_dir, src_fp), is_audio=True,
+                hist_mode=job.mode, hist_url=job.url,
+            )
             if ok:
                 self.tg.delete_message(job.chat_id, job.msg_id)
             else:
@@ -1810,24 +2067,42 @@ class DownloadManager:
             if m == "tg_tomp3":
                 out_p = os.path.join(job_dir, f"{base}.mp3")
                 subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", in_p, "-vn", "-acodec", "libmp3lame", "-q:a", "2", out_p], check=True, timeout=240)
-                self.tg.send_audio(job.chat_id, out_p, caption="<b>🎵 Đã tách MP3</b>", title=base, duration=probe_media_info(out_p).get("duration"))
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "audio", out_p, caption="<b>🎵 Đã tách MP3</b>",
+                    title=base, duration=probe_media_info(out_p).get("duration"), is_audio=True,
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi audio lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
             if m == "tg_togif":
                 out_p = os.path.join(job_dir, f"{base}.mp4")
-                subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", "15", "-i", in_p, "-an", "-vf", "scale='min(480,iw)':-2:flags=lanczos,fps=15", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_p], check=True, timeout=240)
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", "15", "-i", in_p, "-an", "-vf", "scale='min(480,iw)':-2:flags=lanczos,fps=15", "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_p], check=True, timeout=240)
                 pr = probe_media_info(out_p)
-                self.tg.send_animation(job.chat_id, out_p, caption="<b>🎞 GIF lặp</b>", width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"))
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "animation", out_p, caption="<b>🎞 GIF lặp</b>",
+                    title=base, width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"),
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi GIF lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
             if m == "tg_compress":
                 orig_mb = os.path.getsize(in_p) / (1024 * 1024)
                 out_p = os.path.join(job_dir, f"{base}_compressed.mp4")
-                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", in_p, "-vf", "scale='min(720,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out_p], check=True, timeout=360)
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", in_p, "-vf", "scale='min(720,iw)':-2", "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out_p], check=True, timeout=360)
                 new_mb = os.path.getsize(out_p) / (1024 * 1024)
                 pr = probe_media_info(out_p)
-                self.tg.send_video(job.chat_id, out_p, caption=f"<b>📉 Đã nén:</b> {orig_mb:.1f} MB → {new_mb:.1f} MB", width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"))
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "video", out_p, caption=f"<b>📉 Đã nén:</b> {orig_mb:.1f} MB → {new_mb:.1f} MB",
+                    title=base, width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"),
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi video lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
             if m in ("tg_speed", "tg_rotate", "tg_mute"):
                 op = m.replace("tg_", "")
@@ -1838,8 +2113,14 @@ class DownloadManager:
                     self._upd(job, f"<b>❌ {ui_mod.esc(err_x)}</b>", reply_markup={"inline_keyboard": []})
                     return
                 pr = probe_media_info(out_p)
-                self.tg.send_video(job.chat_id, out_p, caption=f"<b>✅ {ui_mod.esc(MODE_LABELS[m])} ({ui_mod.esc(param)})</b>", width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"))
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "video", out_p, caption=f"<b>✅ {ui_mod.esc(MODE_LABELS[m])} ({ui_mod.esc(param)})</b>",
+                    title=base, width=pr.get("width"), height=pr.get("height"), duration=pr.get("duration"),
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi video lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
 
@@ -1876,8 +2157,14 @@ class DownloadManager:
                     return
                 o_mb = os.path.getsize(in_fp) / (1024 * 1024)
                 n_mb = os.path.getsize(out_pdf) / (1024 * 1024)
-                self.tg.send_document(job.chat_id, out_pdf, caption=f"<b>🗜 PDF nén:</b> {o_mb:.2f} MB → {n_mb:.2f} MB")
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "document", out_pdf, caption=f"<b>🗜 PDF nén:</b> {o_mb:.2f} MB → {n_mb:.2f} MB",
+                    title=f"{base}_compressed", is_doc=True,
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi tài liệu lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
             if m == "doc_spl":
                 rng = str(job.extra.get("range") or "1-3")
@@ -1886,8 +2173,14 @@ class DownloadManager:
                 if not ok_s:
                     self._upd(job, f"<b>❌ {ui_mod.esc(msg_s)}</b>", reply_markup={"inline_keyboard": []})
                     return
-                self.tg.send_document(job.chat_id, out_pdf, caption=f"<b>✂️ {ui_mod.esc(msg_s)}</b>")
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "document", out_pdf, caption=f"<b>✂️ {ui_mod.esc(msg_s)}</b>",
+                    title=f"{base}_pages", is_doc=True,
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi tài liệu lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
 
             ok_t, text = studio_mod.extract_document_text(in_fp)
@@ -1897,8 +2190,14 @@ class DownloadManager:
             if m == "doc_txt":
                 tp = os.path.join(job_dir, f"{base}.txt")
                 open(tp, "w", encoding="utf-8").write(text + "\n")
-                self.tg.send_document(job.chat_id, tp, caption=f"<b>📄 Đã tách chữ</b> ({len(text):,} ký tự)")
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "document", tp, caption=f"<b>📄 Đã tách chữ</b> ({len(text):,} ký tự)",
+                    title=base, is_doc=True,
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi file lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
             if m == "doc_tr":
                 self._upd(job, "<b>🌐 Đang dịch tài liệu...</b>")
@@ -1909,8 +2208,14 @@ class DownloadManager:
                     return
                 tp = os.path.join(job_dir, f"{base}_{tl}.txt")
                 open(tp, "w", encoding="utf-8").write(res_tr + "\n")
-                self.tg.send_document(job.chat_id, tp, caption=f"<b>🌐 Bản dịch ({tl.upper()})</b>")
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "document", tp, caption=f"<b>🌐 Bản dịch ({tl.upper()})</b>",
+                    title=f"{base}_{tl}", is_doc=True,
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi file lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
                 return
             if m == "doc_ai":
                 self._upd(job, "<b>🤖 AI đang tóm tắt tài liệu...</b>")
@@ -1927,8 +2232,16 @@ class DownloadManager:
                 if not ok_p:
                     self._upd(job, f"<b>❌ {ui_mod.esc(eng)}</b>", reply_markup={"inline_keyboard": []})
                     return
-                self.tg.send_audio(job.chat_id, out_mp3, caption=f"<b>🎧 Podcast ôn bài:</b> {ui_mod.esc(base)}\n🎙 {ui_mod.esc(eng)}", title=f"Podcast - {base}", duration=probe_media_info(out_mp3).get("duration"))
-                self.tg.delete_message(job.chat_id, job.msg_id)
+                ok_d, err_d = self._send_media_or_fallback(
+                    job, "audio", out_mp3,
+                    caption=f"<b>🎧 Podcast ôn bài:</b> {ui_mod.esc(base)}\n🎙 {ui_mod.esc(eng)}",
+                    title=f"Podcast - {base}", duration=probe_media_info(out_mp3).get("duration"),
+                    is_audio=True,
+                )
+                if ok_d:
+                    self.tg.delete_message(job.chat_id, job.msg_id)
+                else:
+                    self._upd(job, f"<b>❌ Gửi audio lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
 
@@ -2009,8 +2322,16 @@ class DownloadManager:
             if not ok_m:
                 self._upd(job, f"<b>❌ {ui_mod.esc(note)}</b>", reply_markup={"inline_keyboard": []})
                 return
-            self.tg.send_audio(job.chat_id, out_mix, caption=f"<b>🎧 Jukebox Mixtape</b>\n{ui_mod.esc(note)}", title="Jukebox Mixtape", duration=probe_media_info(out_mix).get("duration"))
-            self.tg.delete_message(job.chat_id, job.msg_id)
+            ok_d, err_d = self._send_media_or_fallback(
+                job, "audio", out_mix,
+                caption=f"<b>🎧 Jukebox Mixtape</b>\n{ui_mod.esc(note)}",
+                title="Jukebox Mixtape", duration=probe_media_info(out_mix).get("duration"),
+                is_audio=True, hist_mode="jk_mix", hist_url="jukebox://mix",
+            )
+            if ok_d:
+                self.tg.delete_message(job.chat_id, job.msg_id)
+            else:
+                self._upd(job, f"<b>❌ Gửi Mixtape lỗi:</b> {ui_mod.esc(err_d)}", reply_markup={"inline_keyboard": []})
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
 
@@ -2170,7 +2491,8 @@ def build_saved_files_view(cfg: Dict[str, Any], file_map: Dict[str, str],
             file_map[k] = path
             while len(file_map) > 120:
                 file_map.pop(next(iter(file_map)))
-        br = [{"text": f"📤 Gửi #{idx}", "callback_data": f"fsend:{k}"}] if mb <= cfg["TG_LIMIT_MB"] else []
+        limit_mb = float(cfg.get("TG_LIMIT_MB") or 0.0)
+        br = [{"text": f"📤 Gửi #{idx}", "callback_data": f"fsend:{k}"}] if (limit_mb <= 0 or mb <= limit_mb) else []
         br.append({"text": f"🗑 Xóa #{idx}", "callback_data": f"fdel:{k}"})
         rows.append(br)
     rows.append([{"text": "📁 Tất cả", "callback_data": "fdir:ALL"}, {"text": "🎬 YT", "callback_data": "fdir:YouTube"}, {"text": "📱 TT", "callback_data": "fdir:TikTok"}, {"text": "🎵 Aud", "callback_data": "fdir:Audio"}])
@@ -2229,17 +2551,19 @@ def _build_status_info(cfg: Dict[str, Any], dm: DownloadManager, scheduler: tool
     m, s = divmod(rem, 60)
     rp, rt = _ram_pct_and_text()
     dp, dt = _disk_pct_and_text()
+    limit_mb = float(cfg.get("TG_LIMIT_MB") or 0.0)
+    limit_txt = "Không giới hạn" if limit_mb <= 0 else f"{limit_mb:g} MB"
     return {
         "uptime": f"{h}h {m}m {s}s",
         "running": run, "max_conc": cfg["MAX_CONCURRENT"], "queued": qd, "sched": scheduler.count_all(),
-        "battery": get_battery_text(),
+        "cpu_load": tools_mod.get_cpu_load_info(),
         "ram_bar": ui_mod.bar(rp, 8), "ram_txt": rt,
         "disk_bar": ui_mod.bar(dp, 8), "disk_txt": dt,
         "ytdlp": get_tool_version(["yt-dlp", "--version"]) or "chưa cài",
         "ffmpeg": get_ffmpeg_diag(),
-        "turbo": "BẬT (8x)" if cfg.get("USE_ARIA2", True) else "TẮT",
+        "turbo": "BẬT (4x)" if cfg.get("USE_ARIA2", True) else "TẮT",
         "sponsor": "BẬT" if cfg.get("SPONSORBLOCK") else "TẮT",
-        "sentry": "BẬT 🛡" if cfg.get("SENTRY_MODE") else "TẮT",
+        "tg_limit": limit_txt,
         "cookies": "Có" if (os.path.exists(cfg["COOKIES_ABS"]) and os.path.getsize(cfg["COOKIES_ABS"]) > 0) else "Không",
         "ai": ai_mod.ai_status_label(cfg),
         "lock": f"🔒 {len(cfg['ALLOWED_IDS'])} ID" if cfg["ALLOWED_IDS"] else "🔓 Mở",
@@ -2256,10 +2580,7 @@ def _build_dash_ctx(cfg: Dict[str, Any]) -> Dict[str, Any]:
             "sponsor": cfg.get("SPONSORBLOCK", False),
             "preview": cfg.get("LINK_PREVIEW", True),
             "ai_chat": cfg.get("AI_CHAT_MODE", False),
-            "bat_alert": cfg.get("BATTERY_ALERT", True),
-            "otp_fwd": cfg.get("OTP_FORWARD", False),
             "briefing": cfg.get("MORNING_BRIEFING", False),
-            "sentry": cfg.get("SENTRY_MODE", False),
         },
     }
 
@@ -2267,11 +2588,16 @@ def _build_dash_ctx(cfg: Dict[str, Any]) -> Dict[str, Any]:
 def run_update_tools(tg: TelegramClient, chat_id: int) -> None:
     mid = tg.send_text(chat_id, "<b>🔄 Đang cập nhật thư viện Python...</b>")
     old_v = get_tool_version(["yt-dlp", "--version"]) or "?"
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "gallery-dl", "gtts", "segno", "pypdf", "python-docx"], capture_output=True, text=True, timeout=300)
+    req_path = os.path.join(ROOT_DIR, "requirements.txt")
+    if os.path.isfile(req_path):
+        cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-U", "-r", req_path]
+        pkg_label = "requirements.txt"
+    else:
+        cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-U", "yt-dlp", "gallery-dl", "gtts", "segno", "pypdf", "python-docx"]
+        pkg_label = "gallery-dl, gtts, segno, pypdf, python-docx"
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     new_v = get_tool_version(["yt-dlp", "--version"]) or "?"
-    if tools_mod.has_edge_tts():
-        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "edge-tts"], capture_output=True, timeout=180)
-    status = f"✅ yt-dlp: {old_v} → {new_v}\n✅ gallery-dl, gtts, segno, pypdf, python-docx" if r.returncode == 0 else f"❌ Lỗi:\n{(r.stderr or r.stdout)[-200:]}"
+    status = f"✅ yt-dlp: {old_v} → {new_v}\n✅ Đã cập nhật {pkg_label}" if r.returncode == 0 else f"❌ Lỗi:\n{(r.stderr or r.stdout)[-200:]}"
     tg.edit_text(chat_id, mid, f"<b>⬆️ KẾT QUẢ CẬP NHẬT</b>\n" + ui_mod.quote([ui_mod.esc(status)]))
 
 
@@ -2288,7 +2614,7 @@ def main() -> None:
     cleanup_stale_tmp(cfg["TMP_DIR_ABS"])
     db = db_mod.BotDB(DB_PATH)
     db.migrate_legacy_json(HISTORY_PATH, SCHEDULE_PATH)
-    tg = TelegramClient(cfg["TELE_TOKEN"])
+    tg = TelegramClient(cfg["TELE_TOKEN"], api_base=cfg["TELEGRAM_API_BASE"])
     history = HistoryStore(HISTORY_PATH, db=db)
     dm = DownloadManager(cfg, tg, history=history, db=db)
     scheduler = tools_mod.DownloadScheduler(
@@ -2307,12 +2633,7 @@ def main() -> None:
         run, qd = dm.get_stats()
         _, rt = _ram_pct_and_text()
         _, dt = _disk_pct_and_text()
-        return {"battery": get_battery_text(), "ram": rt, "disk": dt, "running": run, "queued": qd, "uptime": tools_mod._get_sys_uptime()}
-
-    def _web_cam(cam: str):
-        p = os.path.join(cfg["TMP_DIR_ABS"], f"webcam_{int(time.time())}.jpg")
-        ok, _ = remote_mod.take_camera_photo(p, camera=cam)
-        return ok, p
+        return {"cpu_load": tools_mod.get_cpu_load_info(), "ram": rt, "disk": dt, "running": run, "queued": qd, "uptime": tools_mod._get_sys_uptime()}
 
     def _web_bot_action(name: str, action: str):
         if action == "start":
@@ -2334,7 +2655,6 @@ def main() -> None:
             "bots": remote_mod.discover_python_bots,
             "bot_log": lambda n: remote_mod.read_bot_log_tail(n, lines=30),
             "bot_action": _web_bot_action,
-            "camera": _web_cam,
             "enqueue_dl": _web_enqueue,
         },
     )
@@ -2392,8 +2712,8 @@ def main() -> None:
             tg.edit_text(chat_id, mid, f"<b>❌ {ui_mod.esc(url)}</b>")
             return
         lines = [
-            f"📶 <b>Wi-Fi LAN:</b> {ui_mod.code(web_srv.lan_url)}",
-            f"🌍 <b>Link 4G (Cloudflare):</b> {ui_mod.code(web_srv.tunnel_url)}" if web_srv.tunnel_url else ("ℹ️ Chưa cài <code>cloudflared</code> (dùng link Wi-Fi LAN)" if with_tunnel else "ℹ️ Chế độ chỉ mạng Wi-Fi nội bộ"),
+            f"🌐 <b>URL trực tiếp:</b> {ui_mod.code(web_srv.lan_url)}",
+            f"🌍 <b>Cloudflare Tunnel:</b> {ui_mod.code(web_srv.tunnel_url)}" if web_srv.tunnel_url else ("ℹ️ Chưa cài <code>cloudflared</code> (dùng URL trực tiếp)" if with_tunnel else "ℹ️ Chế độ truy cập trực tiếp (không tunnel)"),
             f"🔐 <b>Mã PIN (chạm copy):</b> {ui_mod.code(web_srv.pin)}",
             "⏱ Tự động tắt sau 30 phút không dùng.",
         ]
@@ -2430,8 +2750,8 @@ def main() -> None:
                 tg.send_text(chat_id, life_mod.fetch_weather_html(str(act.get("city") or cfg["CITY"])))
             elif a == "rates":
                 tg.send_text(chat_id, life_mod.fetch_finance_html())
-            elif a == "phone_status":
-                tg.send_text(chat_id, tools_mod.build_phone_dashboard(cfg, get_battery_text, get_ffmpeg_diag))
+            elif a in ("vps_status", "phone_status"):
+                tg.send_text(chat_id, tools_mod.build_vps_dashboard(cfg, get_ffmpeg_diag))
             elif a == "expense" and act.get("amount"):
                 amt = int(float(act["amount"]))
                 kind = "thu" if str(act.get("kind") or "chi") == "thu" else "chi"
@@ -2571,20 +2891,8 @@ def main() -> None:
             cfg["LINK_PREVIEW"] = not cfg.get("LINK_PREVIEW", True)
         elif tog == "ai_chat":
             cfg["AI_CHAT_MODE"] = not cfg.get("AI_CHAT_MODE", False)
-        elif tog == "bat_alert":
-            cfg["BATTERY_ALERT"] = not cfg.get("BATTERY_ALERT", True)
-        elif tog == "otp_fwd":
-            if not cfg["ALLOWED_IDS"]:
-                tg.send_text(chat_id, "<b>🔒 Cần /lock trước khi bật chuyển tiếp OTP.</b>")
-                return
-            cfg["OTP_FORWARD"] = not cfg.get("OTP_FORWARD", False)
         elif tog == "briefing":
             cfg["MORNING_BRIEFING"] = not cfg.get("MORNING_BRIEFING", False)
-        elif tog == "sentry":
-            if not cfg["ALLOWED_IDS"]:
-                tg.send_text(chat_id, "<b>🔒 Cần /lock trước khi bật Sentry chống trộm.</b>")
-                return
-            cfg["SENTRY_MODE"] = not cfg.get("SENTRY_MODE", False)
         elif tog == "voice":
             cur = cfg.get("TTS_VOICE", "vi-VN-HoaiMyNeural")
             cfg["TTS_VOICE"] = tools_mod.TTS_VOICES[1][0] if cur == tools_mod.TTS_VOICES[0][0] else tools_mod.TTS_VOICES[0][0]
@@ -2619,7 +2927,7 @@ def main() -> None:
             offset = r0["result"][-1]["update_id"] + 1
     except Exception:
         pass
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Siêu Bot Termux v5 GOD-MODE đã sẵn sàng! (DB={DB_PATH}, AI={ai_mod.ai_status_label(cfg)})")
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] Siêu Bot VPS v5 đã sẵn sàng! (DB={DB_PATH}, API={tg.api_base}, TG_LIMIT={cfg['TG_LIMIT_MB']}MB, AI={ai_mod.ai_status_label(cfg)})")
 
     while not stop_flag.is_set():
         try:
@@ -2699,9 +3007,9 @@ def main() -> None:
                         elif arg1 == "media":
                             txt, kb = ui_mod.render_media_hub()
                             tg.send_text(chat_id, txt, reply_markup=kb)
-                        elif arg1 == "phone":
-                            dash_h = tools_mod.build_phone_dashboard(cfg, get_battery_text, get_ffmpeg_diag)
-                            txt, kb = ui_mod.render_phone_control_hub(dash_h, cfg.get("SENTRY_MODE", False), bool(cfg["ALLOWED_IDS"]))
+                        elif arg1 in ("vps", "phone"):
+                            dash_h = tools_mod.build_vps_dashboard(cfg, get_ffmpeg_diag)
+                            txt, kb = ui_mod.render_vps_control_hub(dash_h, bool(cfg["ALLOWED_IDS"]))
                             tg.edit_text(chat_id, msg_id, txt, reply_markup=kb)
                         elif arg1 == "panel":
                             threading.Thread(target=start_web_panel, args=(chat_id, True), daemon=True).start()
@@ -2746,8 +3054,6 @@ def main() -> None:
                             tg.send_text(chat_id, f"<b>🔐 Mật khẩu mạnh (chạm copy):</b>\n{ui_mod.code(pw)}")
                         elif arg1 == "speedtest":
                             threading.Thread(target=lambda: tg.send_text(chat_id, remote_mod.run_cloudflare_speedtest()), daemon=True).start()
-                        elif arg1 == "lan":
-                            threading.Thread(target=lambda: tg.send_text(chat_id, remote_mod.scan_wifi_lan()), daemon=True).start()
                         elif arg1 == "watches":
                             ws = db.list_watches(chat_id)
                             if not ws:
@@ -2818,7 +3124,7 @@ def main() -> None:
                             fp = file_map.get(arg1)
                         if fp and os.path.exists(fp):
                             tg.answer_callback(cb_id, "📤 Đang gửi...")
-                            threading.Thread(target=lambda p=fp, c=chat_id: tg.send_document(c, p, caption=f"📄 {ui_mod.esc(os.path.basename(p))}"), daemon=True).start()
+                            threading.Thread(target=dm.send_saved_file, args=(chat_id, fp), daemon=True).start()
                         else:
                             tg.answer_callback(cb_id, "File không tồn tại.")
                     elif act == "sdel":
@@ -2898,81 +3204,6 @@ def main() -> None:
                         elif b_act == "restart":
                             _, res_m = remote_mod.restart_managed_bot(b_name)
                             tg.send_text(chat_id, ui_mod.esc(res_m))
-                    elif act == "sentry":
-                        ok_a, err_h, kb_a = remote_mod.check_sensitive_access(chat_id, cfg)
-                        if not ok_a:
-                            tg.answer_callback(cb_id, "Cần /lock!")
-                            continue
-                        if arg1 == "siren":
-                            _, msg_s = remote_mod.trigger_alarm_siren()
-                            tg.answer_callback(cb_id, "Đang hú còi!")
-                            tg.send_text(chat_id, ui_mod.esc(msg_s))
-                        elif arg1 == "cam":
-                            tg.answer_callback(cb_id, "Đang chụp...")
-                            def _snap():
-                                fp = os.path.join(cfg["TMP_DIR_ABS"], f"scam_{int(time.time())}.jpg")
-                                if remote_mod.take_camera_photo(fp, "front")[0]:
-                                    tg.send_photo(chat_id, fp, caption="📸 Ảnh Sentry bổ sung")
-                                    os.remove(fp)
-                            threading.Thread(target=_snap, daemon=True).start()
-                        elif arg1 == "off":
-                            cfg["SENTRY_MODE"] = False
-                            save_config_access(cfg)
-                            tg.answer_callback(cb_id, "Đã tắt Sentry!")
-                            tg.send_text(chat_id, "<b>🛑 Đã tắt Mắt Thần Chống Trộm.</b>")
-                    elif act == "hw":
-                        ok_a, err_h, kb_a = remote_mod.check_sensitive_access(chat_id, cfg)
-                        if not ok_a:
-                            tg.answer_callback(cb_id, "Cần /lock!")
-                            tg.send_text(chat_id, err_h, reply_markup=kb_a)
-                            continue
-                        tg.answer_callback(cb_id, "Đang thực thi...")
-                        if arg1 in ("cam_front", "cam_back"):
-                            cdir = "front" if arg1 == "cam_front" else "back"
-                            def _do_cam(cd=cdir):
-                                fp = os.path.join(cfg["TMP_DIR_ABS"], f"cam_{int(time.time())}.jpg")
-                                ok_c, err_c = remote_mod.take_camera_photo(fp, cd)
-                                if ok_c:
-                                    tg.send_photo(chat_id, fp, caption=f"📸 Camera {'trước' if cd=='front' else 'sau'}")
-                                    os.remove(fp)
-                                else:
-                                    tg.send_text(chat_id, f"<b>❌ {ui_mod.esc(err_c)}</b>")
-                            threading.Thread(target=_do_cam, daemon=True).start()
-                        elif arg1 == "mic":
-                            def _do_mic():
-                                fp = os.path.join(cfg["TMP_DIR_ABS"], f"mic_{int(time.time())}.m4a")
-                                ok_m, err_m = remote_mod.record_microphone(fp, 10)
-                                if ok_m:
-                                    tg.send_audio(chat_id, fp, caption="🎤 Ghi âm 10 giây")
-                                    os.remove(fp)
-                                else:
-                                    tg.send_text(chat_id, f"<b>❌ {ui_mod.esc(err_m)}</b>")
-                            threading.Thread(target=_do_mic, daemon=True).start()
-                        elif arg1 == "gps":
-                            def _do_gps():
-                                ok_g, g = remote_mod.get_gps_location()
-                                if ok_g:
-                                    tg.send_location(chat_id, g["latitude"], g["longitude"])
-                                    tg.send_text(chat_id, f"<b>📍 Tọa độ GPS:</b> {ui_mod.code(str(g['latitude']) + ', ' + str(g['longitude']))}")
-                                else:
-                                    tg.send_text(chat_id, f"<b>❌ {ui_mod.esc(g)}</b>")
-                            threading.Thread(target=_do_gps, daemon=True).start()
-                        elif arg1 == "sms":
-                            ok_s, sms = remote_mod.get_recent_sms(8)
-                            if ok_s:
-                                lines = [f"• <b>{ui_mod.esc(x.get('number') or '?')}</b>: {ui_mod.esc((x.get('body') or '')[:100])}" for x in sms]
-                                tg.send_text(chat_id, "<b>💬 SMS GẦN ĐÂY</b>\n" + ui_mod.quote(lines or ["Trống"]))
-                            else:
-                                tg.send_text(chat_id, f"<b>❌ {ui_mod.esc(sms)}</b>")
-                        elif arg1 == "clip":
-                            ok_cl, res_cl = tools_mod.termux_get_clipboard()
-                            tg.send_text(chat_id, f"<b>📋 Clipboard:</b>\n{ui_mod.code(res_cl)}" if ok_cl else ui_mod.esc(res_cl))
-                        elif arg1 in ("torch_on", "torch_off"):
-                            _, r_t = tools_mod.termux_toggle_torch("on" if arg1 == "torch_on" else "off")
-                            tg.send_text(chat_id, ui_mod.esc(r_t))
-                        elif arg1 == "find":
-                            _, r_f = tools_mod.termux_find_phone()
-                            tg.send_text(chat_id, ui_mod.esc(r_f))
                     elif act in ("img_ocr", "img_qr", "img_stk", "img_pdf", "img_ai"):
                         with state_lock:
                             info = media_pending.pop(arg1, None)
@@ -3005,9 +3236,6 @@ def main() -> None:
                         if not dinfo:
                             tg.answer_callback(cb_id, "Tài liệu hết hạn.")
                             continue
-                        if dinfo["file_size"] > 20 * 1024 * 1024:
-                            tg.answer_callback(cb_id, "File > 20MB!")
-                            continue
                         if act == "doc_spl":
                             awaiting_input[chat_id] = {"type": "pdfsplit", "doc": dinfo}
                             tg.answer_callback(cb_id, "Nhập khoảng trang!")
@@ -3018,8 +3246,8 @@ def main() -> None:
                     elif act.startswith("m_"):
                         with state_lock:
                             minfo = media_pending.pop(arg1, None)
-                        if not minfo or minfo["file_size"] > 20 * 1024 * 1024:
-                            tg.answer_callback(cb_id, "File hết hạn hoặc >20MB!")
+                        if not minfo:
+                            tg.answer_callback(cb_id, "File hết hạn.")
                             continue
                         mmap = {"m_tomp3": "tg_tomp3", "m_nen": "tg_compress", "m_gif": "tg_togif", "m_stk": "tg_stk_vid", "m_spd": "tg_speed", "m_rot": "tg_rotate", "m_mute": "tg_mute", "m_stt": "ai_stt", "m_vlt": "vault_put", "m_bass": "fx_bass", "m_slowed": "fx_slowed", "m_nc": "fx_nightcore", "m_8d": "fx_8d", "m_ring": "fx_ringtone"}
                         tg.answer_callback(cb_id, "Bắt đầu!")
@@ -3133,8 +3361,8 @@ def main() -> None:
                     continue
                 if text == ui_mod.BTN_PHONE:
                     awaiting_input.pop(chat_id, None)
-                    dash_h = tools_mod.build_phone_dashboard(cfg, get_battery_text, get_ffmpeg_diag)
-                    txt, kb = ui_mod.render_phone_control_hub(dash_h, cfg.get("SENTRY_MODE", False), bool(cfg["ALLOWED_IDS"]))
+                    dash_h = tools_mod.build_vps_dashboard(cfg, get_ffmpeg_diag)
+                    txt, kb = ui_mod.render_vps_control_hub(dash_h, bool(cfg["ALLOWED_IDS"]))
                     tg.send_text(chat_id, txt, reply_markup=kb)
                     continue
                 if text == ui_mod.BTN_BOTS:
@@ -3211,7 +3439,7 @@ def main() -> None:
 
                 if cmd in ("/start", "/help"):
                     txt, kb = ui_mod.render_dashboard("media", _build_dash_ctx(cfg))
-                    tg.send_text(chat_id, "⌨️ <i>Đã kích hoạt Bàn phím 8 nút Điều khiển &amp; Mini-App Dashboard v5!</i>", reply_markup=ui_mod.build_main_reply_keyboard())
+                    tg.send_text(chat_id, "⌨️ <i>Đã kích hoạt Bàn phím 8 nút Điều khiển &amp; Mini-App Dashboard VPS v5!</i>", reply_markup=ui_mod.build_main_reply_keyboard())
                     tg.send_text(chat_id, txt, reply_markup=kb)
                 elif cmd == "/menu":
                     tg.send_text(chat_id, "<b>⌨️ Đã bật bàn phím 4 ô vuông v5!</b> (Gõ <code>/hide</code> để ẩn)", reply_markup=ui_mod.build_main_reply_keyboard())
@@ -3220,9 +3448,9 @@ def main() -> None:
                 elif cmd == "/status":
                     txt, kb = ui_mod.render_status_panel(_build_status_info(cfg, dm, scheduler, started_at))
                     tg.send_text(chat_id, txt, reply_markup=kb)
-                elif cmd == "/phone":
-                    dash_h = tools_mod.build_phone_dashboard(cfg, get_battery_text, get_ffmpeg_diag)
-                    txt, kb = ui_mod.render_phone_control_hub(dash_h, cfg.get("SENTRY_MODE", False), bool(cfg["ALLOWED_IDS"]))
+                elif cmd in ("/vps", "/phone"):
+                    dash_h = tools_mod.build_vps_dashboard(cfg, get_ffmpeg_diag)
+                    txt, kb = ui_mod.render_vps_control_hub(dash_h, bool(cfg["ALLOWED_IDS"]))
                     tg.send_text(chat_id, txt, reply_markup=kb)
                 elif cmd in ("/panel", "/web"):
                     threading.Thread(target=start_web_panel, args=(chat_id, cmd == "/panel"), daemon=True).start()
@@ -3239,25 +3467,11 @@ def main() -> None:
                         threading.Thread(target=_do_lyrics, args=(chat_id, arg), daemon=True).start()
                     else:
                         tg.send_text(chat_id, "⚠️ Cú pháp: <code>/lyrics tên bài hát</code>")
-                elif cmd == "/sentry":
-                    ok_a, err_h, kb_a = remote_mod.check_sensitive_access(chat_id, cfg)
-                    if not ok_a:
-                        tg.send_text(chat_id, err_h, reply_markup=kb_a)
-                    else:
-                        cfg["SENTRY_MODE"] = (arg.lower() == "on") if arg.lower() in ("on", "off") else (not cfg.get("SENTRY_MODE", False))
-                        save_config_access(cfg)
-                        tg.send_text(chat_id, f"<b>🛡 Mắt Thần Chống Trộm (Sentry):</b> <b>{'ĐÃ BẬT 🟢' if cfg['SENTRY_MODE'] else 'ĐÃ TẮT ⚪'}</b>\n<i>(Rút sạc hoặc rung lắc → tự chụp cam trước + GPS + mic 10s!)</i>")
                 elif cmd == "/bots":
                     txt, kb = ui_mod.render_bots_panel(remote_mod.discover_python_bots() if cfg["ALLOWED_IDS"] else [], bool(cfg["ALLOWED_IDS"]))
                     tg.send_text(chat_id, txt, reply_markup=kb)
                 elif cmd == "/speedtest":
                     threading.Thread(target=lambda: tg.send_text(chat_id, remote_mod.run_cloudflare_speedtest()), daemon=True).start()
-                elif cmd == "/lan":
-                    ok_a, err_h, kb_a = remote_mod.check_sensitive_access(chat_id, cfg)
-                    if not ok_a:
-                        tg.send_text(chat_id, err_h, reply_markup=kb_a)
-                    else:
-                        threading.Thread(target=lambda: tg.send_text(chat_id, remote_mod.scan_wifi_lan()), daemon=True).start()
                 elif cmd == "/cmd":
                     ok_a, err_h, kb_a = remote_mod.check_sensitive_access(chat_id, cfg)
                     if not ok_a:
@@ -3289,64 +3503,6 @@ def main() -> None:
                                 tg.send_text(chat_id, f"<b>⚡ {ui_mod.esc(ps[0])}</b>\n" + ui_mod.expandable_quote(out_c))
                             else:
                                 tg.send_text(chat_id, f"<b>❌ Không có macro {ui_mod.esc(ps[0])}.</b>")
-                elif cmd in ("/cam", "/mic", "/gps", "/sms", "/clip", "/setclip", "/speak", "/torch", "/findphone"):
-                    ok_a, err_h, kb_a = remote_mod.check_sensitive_access(chat_id, cfg)
-                    if not ok_a:
-                        tg.send_text(chat_id, err_h, reply_markup=kb_a)
-                    elif cmd == "/cam":
-                        cdir = "back" if "back" in arg.lower() or "sau" in arg.lower() else "front"
-                        def _cmd_cam(cid=chat_id, cd=cdir):
-                            p = os.path.join(cfg["TMP_DIR_ABS"], f"c_{int(time.time() * 1000)}.jpg")
-                            try:
-                                ok_c, err_c = remote_mod.take_camera_photo(p, cd)
-                                if ok_c:
-                                    tg.send_photo(cid, p, caption=f"📸 Camera {cd}")
-                                else:
-                                    tg.send_text(cid, f"<b>❌ {ui_mod.esc(err_c)}</b>")
-                            finally:
-                                try:
-                                    if os.path.exists(p):
-                                        os.remove(p)
-                                except OSError:
-                                    pass
-                        threading.Thread(target=_cmd_cam, daemon=True).start()
-                    elif cmd == "/mic":
-                        sec = max(1, min(120, int(arg))) if arg.isdigit() else 10
-                        def _cmd_mic(cid=chat_id, s=sec):
-                            p = os.path.join(cfg["TMP_DIR_ABS"], f"m_{int(time.time() * 1000)}.m4a")
-                            try:
-                                ok_m, err_m = remote_mod.record_microphone(p, s)
-                                if ok_m:
-                                    tg.send_audio(cid, p, caption=f"🎤 Ghi âm {s}s")
-                                else:
-                                    tg.send_text(cid, f"<b>❌ {ui_mod.esc(err_m)}</b>")
-                            finally:
-                                try:
-                                    if os.path.exists(p):
-                                        os.remove(p)
-                                except OSError:
-                                    pass
-                        threading.Thread(target=_cmd_mic, daemon=True).start()
-                    elif cmd == "/gps":
-                        ok_g, g = remote_mod.get_gps_location()
-                        if ok_g:
-                            tg.send_location(chat_id, g["latitude"], g["longitude"])
-                        else:
-                            tg.send_text(chat_id, ui_mod.esc(g))
-                    elif cmd == "/sms":
-                        ok_s, sms = remote_mod.get_recent_sms(8)
-                        tg.send_text(chat_id, "<b>💬 SMS GẦN ĐÂY</b>\n" + ui_mod.quote([f"• <b>{ui_mod.esc(x.get('number') or '?')}</b>: {ui_mod.esc((x.get('body') or '')[:90])}" for x in sms]) if ok_s else ui_mod.esc(sms))
-                    elif cmd == "/clip":
-                        ok_cl, res_cl = tools_mod.termux_get_clipboard()
-                        tg.send_text(chat_id, f"<b>📋 Clipboard:</b>\n{ui_mod.code(res_cl)}" if ok_cl else ui_mod.esc(res_cl))
-                    elif cmd == "/setclip":
-                        tg.send_text(chat_id, ui_mod.esc(tools_mod.termux_set_clipboard(arg or reply_text)[1]))
-                    elif cmd == "/speak":
-                        tg.send_text(chat_id, ui_mod.esc(tools_mod.termux_speak_loud(arg or reply_text)[1]))
-                    elif cmd == "/torch":
-                        tg.send_text(chat_id, ui_mod.esc(tools_mod.termux_toggle_torch(arg or "on")[1]))
-                    elif cmd == "/findphone":
-                        tg.send_text(chat_id, ui_mod.esc(tools_mod.termux_find_phone()[1]))
                 elif cmd in ("/chi", "/thu"):
                     exp = life_mod.parse_natural_expense(("+" if cmd == "/thu" else "-") + arg) if arg else None
                     if exp:
@@ -3456,27 +3612,27 @@ def main() -> None:
                         threading.Thread(target=lambda: (lambda r: tg.send_text(chat_id, f"<b>🤖 TÓM TẮT</b>\n" + ui_mod.expandable_quote(r[1]) if r[0] else ui_mod.esc(r[1])))(ai_mod.summarize_content(cfg, "Tin nhắn", reply_text)), daemon=True).start()
                 elif cmd == "/transcribe":
                     med = extract_tg_media(msg, check_reply=True)
-                    if med and med["file_size"] <= 20 * 1024 * 1024:
+                    if med:
                         dm.enqueue(chat_id, "tg://stt", mode="ai_stt", extra={"tg_file_id": med["file_id"], "tg_ext": med["ext"]})
                     else:
-                        tg.send_text(chat_id, "⚠️ Reply lệnh <code>/transcribe</code> vào voice/audio (&lt;20MB).")
+                        tg.send_text(chat_id, "⚠️ Reply lệnh <code>/transcribe</code> vào voice/audio.")
                 elif cmd == "/sticker":
                     im = extract_tg_image(msg, check_reply=True)
                     if im:
                         dm.enqueue(chat_id, "tg://img", mode="tg_stk_img", extra={"tg_file_id": im[0], "tg_ext": im[2]})
                     else:
                         med = extract_tg_media(msg, check_reply=True)
-                        if med and med["is_video"] and med["file_size"] <= 20 * 1024 * 1024:
+                        if med and med["is_video"]:
                             dm.enqueue(chat_id, "tg://vid", mode="tg_stk_vid", extra={"tg_file_id": med["file_id"], "tg_ext": med["ext"]})
                         else:
                             tg.send_text(chat_id, "⚠️ Reply ảnh hoặc video ngắn vào lệnh <code>/sticker</code>.")
                 elif cmd in ("/speed", "/xoay", "/mute"):
                     med = extract_tg_media(msg, check_reply=True)
-                    if med and med["is_video"] and med["file_size"] <= 20 * 1024 * 1024:
+                    if med and med["is_video"]:
                         mode_m = {"/speed": "tg_speed", "/xoay": "tg_rotate", "/mute": "tg_mute"}[cmd]
                         dm.enqueue(chat_id, "tg://vid", mode=mode_m, extra={"tg_file_id": med["file_id"], "tg_ext": med["ext"], "title": med["title"], "param": arg})
                     else:
-                        tg.send_text(chat_id, f"⚠️ Reply lệnh <code>{cmd}</code> vào 1 video (&lt;20MB).")
+                        tg.send_text(chat_id, f"⚠️ Reply lệnh <code>{cmd}</code> vào 1 video.")
                 elif cmd == "/pdf":
                     q_imgs = pdf_queues.get(chat_id) or []
                     if q_imgs:
@@ -3595,7 +3751,7 @@ def main() -> None:
                         dm.enqueue(chat_id, u0, mode=fx_m, extra=ex)
                     else:
                         med = extract_tg_media(msg, check_reply=True)
-                        if med and med["file_size"] <= 20 * 1024 * 1024:
+                        if med:
                             ex.update({"tg_file_id": med["file_id"], "tg_ext": med["ext"], "title": med["title"]})
                             dm.enqueue(chat_id, "tg://file", mode=fx_m, extra=ex)
                 elif cmd in ("/tai", "/v", "/720", "/v720", "/480", "/v480", "/small", "/mp3", "/luu", "/save", "/anh", "/slide", "/pl", "/plmp3"):

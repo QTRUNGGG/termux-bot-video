@@ -241,7 +241,7 @@ def merge_images_to_pdf(img_paths: List[str], out_pdf: str) -> Tuple[bool, str]:
             im.close()
         return True, ""
     except ImportError:
-        return False, "Thiếu Pillow. Chạy trên Termux: pkg install -y python-pillow"
+        return False, "Thiếu Pillow. Chạy trên VPS: pip install Pillow"
     except Exception as e:
         return False, f"Lỗi gộp PDF: {e}"
 
@@ -310,7 +310,7 @@ def image_to_sticker_webp(in_img: str, out_webp: str) -> Tuple[bool, str]:
                 return True, ""
         except Exception:
             pass
-    return False, "Cần Pillow hoặc ffmpeg để tạo Sticker (pkg install -y python-pillow)."
+    return False, "Cần Pillow hoặc ffmpeg để tạo Sticker (pip install Pillow)."
 
 
 def video_to_sticker_webm(in_vid: str, out_webm: str) -> Tuple[bool, str]:
@@ -321,7 +321,7 @@ def video_to_sticker_webm(in_vid: str, out_webm: str) -> Tuple[bool, str]:
             [
                 "ffmpeg", "-y", "-v", "error", "-t", "3", "-i", in_vid, "-an",
                 "-vf", "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,fps=30",
-                "-c:v", "libvpx-vp9", "-b:v", "280k", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0",
+                "-c:v", "libvpx-vp9", "-threads", "1", "-b:v", "280k", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0",
                 out_webm,
             ],
             capture_output=True, text=True, timeout=90,
@@ -364,7 +364,7 @@ def transform_video(in_path: str, out_path: str, op: str, param: str = "") -> Tu
                 vf = "transpose=1"
             cmd = [
                 "ffmpeg", "-y", "-v", "error", "-i", in_path,
-                "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+                "-vf", vf, "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "24",
                 "-c:a", "copy", "-movflags", "+faststart", out_path,
             ]
         elif op == "speed":
@@ -378,7 +378,7 @@ def transform_video(in_path: str, out_path: str, op: str, param: str = "") -> Tu
             cmd = [
                 "ffmpeg", "-y", "-v", "error", "-i", in_path,
                 "-filter:v", vf, "-filter:a", af,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "25",
+                "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "25",
                 "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_path,
             ]
         else:
@@ -392,7 +392,7 @@ def transform_video(in_path: str, out_path: str, op: str, param: str = "") -> Tu
             cmd_no_a = [
                 "ffmpeg", "-y", "-v", "error", "-i", in_path,
                 "-an", "-filter:v", f"setpts=PTS/{max(0.5, min(2.0, float(param or 1.5))):.3f}",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-movflags", "+faststart", out_path,
+                "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "25", "-movflags", "+faststart", out_path,
             ]
             r2 = subprocess.run(cmd_no_a, capture_output=True, text=True, timeout=300)
             if r2.returncode == 0 and os.path.exists(out_path):
@@ -440,7 +440,7 @@ def fetch_lyrics(query: str) -> Tuple[bool, Dict[str, Any]]:
         r = requests.get(
             "https://lrclib.net/api/search",
             params={"q": q},
-            headers={"User-Agent": "TermuxBotVideo/5.0"},
+            headers={"User-Agent": "VPSBotVideo/5.0"},
             timeout=15,
         )
         if not r.ok:
@@ -472,7 +472,7 @@ def build_mixtape(audio_paths: List[str], out_mp3: str) -> Tuple[bool, str]:
     if not shutil.which("ffmpeg"):
         return False, "Cần cài ffmpeg để ghép Mixtape."
 
-    # Ưu tiên crossfade nếu <= 6 bài (nhẹ cho CPU Termux)
+    # Ưu tiên crossfade nếu <= 6 bài (nhẹ cho CPU VPS)
     if len(valid) <= 6:
         inputs: List[str] = []
         for p in valid:

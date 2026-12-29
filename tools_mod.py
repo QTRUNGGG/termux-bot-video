@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Module mở rộng (tools_mod.py) cho Bot Video Termux v4:
+tools_mod.py — Module mở rộng cho VPS Super-Bot v5 (Debian 12):
 - Tích hợp aria2c (tăng tốc 16 luồng + tải file trực tiếp / magnet)
 - Giải mã link Spotify (oEmbed + OpenGraph, không cần API key)
 - Phòng thu Audio FX bằng ffmpeg (Bass Boost, Slowed+Reverb, Nightcore, 8D, Nhạc chuông)
-- OCR Tiếng Việt + Anh bằng Tesseract (tự tải vie.traineddata nếu thiếu)
+- OCR Tiếng Việt + Anh bằng Tesseract (ưu tiên tessdata hệ thống Linux, tự tải vie.traineddata nếu thiếu)
 - Tạo & Quét mã QR / Barcode (segno / qrencode + zbarimg)
 - Đọc văn bản thành giọng nói Tiếng Việt (edge-tts Hoài My/Nam Minh + fallback gTTS)
-- Trạm điều khiển & giám sát điện thoại Termux:API (RAM, Pin, Wi-Fi, Clipboard, Loa, Đèn pin, Tìm máy)
+- Trạm giám sát VPS Linux (CPU/Load, RAM/Swap, Ổ đĩa /, IP VPS, Uptime, trạng thái công cụ)
 - Upload đám mây cá nhân qua rclone (Google Drive / OneDrive...)
 - Bộ hẹn giờ tải tự động (/hen, /lichhen)
 """
@@ -26,6 +26,11 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 ARIA2_PROG_RE = re.compile(
     r"\((\d{1,3}(?:\.\d+)?)%\)"
@@ -121,10 +126,10 @@ def has_rclone() -> bool:
 # ============================ TURBO & ARIA2 ============================
 
 def build_turbo_ytdlp_args(cfg: Dict[str, Any]) -> List[str]:
-    """Tăng tốc đa luồng gốc của yt-dlp (--concurrent-fragments 8) để luôn mượt thanh % và không lỗi HLS/TikTok/FB."""
+    """Tăng tốc đa luồng gốc của yt-dlp (--concurrent-fragments 4) tối ưu cho VPS 512 MB RAM."""
     if not cfg.get("USE_ARIA2", True):
         return []
-    return ["--concurrent-fragments", "8"]
+    return ["--concurrent-fragments", "4"]
 
 
 # Giữ tên cũ để tương thích ngược
@@ -159,8 +164,8 @@ def resolve_spotify_track(url: str) -> Optional[Dict[str, str]]:
     """Lấy Tên bài hát, Ca sĩ và Ảnh bìa HD từ link Spotify qua oEmbed + OpenGraph (không cần API key)."""
     headers = {
         "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         )
     }
     clean_url = url.strip()
@@ -269,11 +274,20 @@ def upload_rclone_cloud(file_path: str, remote_dest: str) -> Tuple[Optional[str]
 # ============================ OCR TIẾNG VIỆT (TESSERACT) ============================
 
 def _ensure_tessdata(cache_dir: str) -> Tuple[Optional[str], str]:
-    """Đảm bảo có dữ liệu nhận diện tiếng Việt (vie) cho Tesseract."""
-    prefix = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
-    sys_tess = os.path.join(prefix, "share", "tessdata")
-    if os.path.exists(os.path.join(sys_tess, "vie.traineddata")):
-        return None, "vie+eng" if os.path.exists(os.path.join(sys_tess, "eng.traineddata")) else "vie"
+    """Đảm bảo có dữ liệu nhận diện tiếng Việt (vie) cho Tesseract trên Linux VPS."""
+    sys_dirs = (
+        "/usr/share/tesseract-ocr/5/tessdata",
+        "/usr/share/tesseract-ocr/4.00/tessdata",
+        "/usr/share/tessdata",
+    )
+    sys_tess = ""
+    for cand in sys_dirs:
+        if os.path.isdir(cand):
+            if os.path.exists(os.path.join(cand, "vie.traineddata")):
+                has_eng = os.path.exists(os.path.join(cand, "eng.traineddata"))
+                return None, "vie+eng" if has_eng else "vie"
+            if not sys_tess and os.path.exists(os.path.join(cand, "eng.traineddata")):
+                sys_tess = cand
 
     local_tess = os.path.join(cache_dir, "_tessdata")
     os.makedirs(local_tess, exist_ok=True)
@@ -282,8 +296,8 @@ def _ensure_tessdata(cache_dir: str) -> Tuple[Optional[str], str]:
 
     # Copy eng.traineddata có sẵn sang thư mục local nếu cần dùng --tessdata-dir
     if not os.path.exists(eng_local):
-        sys_eng = os.path.join(sys_tess, "eng.traineddata")
-        if os.path.exists(sys_eng):
+        sys_eng = os.path.join(sys_tess, "eng.traineddata") if sys_tess else ""
+        if sys_eng and os.path.exists(sys_eng):
             try:
                 shutil.copyfile(sys_eng, eng_local)
             except OSError:
@@ -309,8 +323,6 @@ def _ensure_tessdata(cache_dir: str) -> Tuple[Optional[str], str]:
     if os.path.exists(vie_local):
         lang = "vie+eng" if os.path.exists(eng_local) else "vie"
         return local_tess, lang
-    if os.path.exists(os.path.join(sys_tess, "eng.traineddata")):
-        return None, "eng"
     return None, "eng"
 
 
@@ -320,7 +332,7 @@ def run_ocr_image(image_path: str, cache_dir: str) -> Tuple[bool, str]:
         return (
             False,
             "❌ Máy chưa cài Tesseract OCR.\n"
-            "💡 Chạy trên Termux: pkg install -y tesseract",
+            "💡 Chạy trên VPS: sudo apt install -y tesseract-ocr tesseract-ocr-vie",
         )
     tess_dir, lang = _ensure_tessdata(cache_dir)
     cmd = ["tesseract", image_path, "stdout", "-l", lang]
@@ -368,7 +380,7 @@ def generate_qr_image(content: str, out_png: str) -> Tuple[bool, str]:
         except Exception as e:
             return False, str(e)
 
-    return False, "Chưa cài thư viện tạo QR. Chạy trên Termux: pip install segno"
+    return False, "Chưa cài thư viện tạo QR. Chạy trên VPS: pip install segno"
 
 
 def decode_qr_image(image_path: str) -> Tuple[bool, str]:
@@ -377,7 +389,7 @@ def decode_qr_image(image_path: str) -> Tuple[bool, str]:
         return (
             False,
             "❌ Máy chưa cài công cụ đọc mã QR (zbar).\n"
-            "💡 Chạy trên Termux: pkg install -y zbar",
+            "💡 Chạy trên VPS: sudo apt install -y zbar-tools",
         )
     try:
         r = subprocess.run(
@@ -461,7 +473,38 @@ def _split_tts_chunks(text: str, max_chars: int = 180) -> List[str]:
     return chunks
 
 
-# ============================ TERMUX HARDWARE & REMOTE ============================
+# ============================ VPS LINUX MONITORING ============================
+
+def get_cpu_load_info() -> str:
+    """Đọc Load Average (1m / 5m / 15m) từ /proc/loadavg, kèm % CPU nếu có psutil."""
+    load_str = "N/A"
+    try:
+        with open("/proc/loadavg", "r", encoding="utf-8") as f:
+            parts = f.read().split()
+        if len(parts) >= 3:
+            load_str = f"{parts[0]} / {parts[1]} / {parts[2]}"
+    except Exception:
+        pass
+    cpu_pct = ""
+    if psutil is not None:
+        try:
+            pct = psutil.cpu_percent(interval=0.1)
+            cpu_pct = f"{pct:.0f}% • "
+        except Exception:
+            pass
+    return f"{cpu_pct}Load {load_str}" if cpu_pct else load_str
+
+
+def _fmt_mem_pair(used_kb: int, total_kb: int) -> str:
+    pct = int(round(used_kb * 100.0 / total_kb)) if total_kb > 0 else 0
+    if total_kb < 1024 * 1024:
+        used_mb = used_kb / 1024.0
+        total_mb = total_kb / 1024.0
+        return f"{used_mb:.0f} / {total_mb:.0f} MB ({pct}%)"
+    used_gb = used_kb / (1024 * 1024)
+    total_gb = total_kb / (1024 * 1024)
+    return f"{used_gb:.1f} / {total_gb:.1f} GB ({pct}%)"
+
 
 def _get_ram_info() -> str:
     try:
@@ -474,13 +517,23 @@ def _get_ram_info() -> str:
         total_kb = mem.get("MemTotal", 0)
         avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
         if total_kb > 0:
-            used_gb = (total_kb - avail_kb) / (1024 * 1024)
-            total_gb = total_kb / (1024 * 1024)
-            pct = int(round((total_kb - avail_kb) * 100.0 / total_kb))
-            return f"{used_gb:.1f} / {total_gb:.1f} GB ({pct}%)"
+            out = _fmt_mem_pair(max(0, total_kb - avail_kb), total_kb)
+            swap_total = mem.get("SwapTotal", 0)
+            if swap_total > 0:
+                swap_free = mem.get("SwapFree", 0)
+                out += f" | Swap {_fmt_mem_pair(max(0, swap_total - swap_free), swap_total)}"
+            return out
     except Exception:
         pass
     return "N/A"
+
+
+def get_disk_info(path: str = "/") -> str:
+    try:
+        du = shutil.disk_usage(path)
+        return f"{du.free / (1024**3):.1f} / {du.total / (1024**3):.1f} GB trống"
+    except OSError:
+        return "N/A"
 
 
 def _get_sys_uptime() -> str:
@@ -495,40 +548,25 @@ def _get_sys_uptime() -> str:
         return "N/A"
 
 
-def _get_local_ip_and_wifi() -> str:
-    ssid = ""
-    ip_addr = ""
-    if shutil.which("termux-wifi-connectioninfo"):
-        try:
-            r = subprocess.run(["termux-wifi-connectioninfo"], capture_output=True, text=True, timeout=5)
-            if r.returncode == 0:
-                d = json.loads(r.stdout or "{}")
-                ssid = str(d.get("ssid") or "").strip()
-                if ssid == "<unknown ssid>":
-                    ssid = ""
-                ip_addr = str(d.get("ip") or "").strip()
-        except Exception:
-            pass
-    if not ip_addr or ip_addr == "0.0.0.0":
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(1.0)
-            s.connect(("8.8.8.8", 80))
-            ip_addr = s.getsockname()[0]
-            s.close()
-        except Exception:
-            ip_addr = "N/A"
-    return f"{ssid} ({ip_addr})" if ssid else ip_addr
-
-
-def build_phone_dashboard(cfg: Dict[str, Any], battery_fn: Callable[[], str],
-                          ffmpeg_diag_fn: Callable[[], str]) -> str:
-    """Bảng theo dõi phần cứng điện thoại & toàn bộ bộ công cụ tích hợp."""
+def get_vps_ip() -> str:
+    """Lấy IP chính của VPS qua UDP socket."""
     try:
-        du = shutil.disk_usage(os.path.expanduser("~"))
-        disk_str = f"{du.free / (1024**3):.1f} / {du.total / (1024**3):.1f} GB trống"
-    except OSError:
-        disk_str = "N/A"
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(1.0)
+        s.connect(("8.8.8.8", 80))
+        ip_addr = s.getsockname()[0]
+        s.close()
+        return ip_addr
+    except Exception:
+        return "N/A"
+
+
+def build_vps_dashboard(cfg: Dict[str, Any], ffmpeg_diag_fn: Callable[[], str]) -> str:
+    """Bảng giám sát tài nguyên VPS Linux (Debian 12) & toàn bộ bộ công cụ tích hợp."""
+    disk_str = get_disk_info("/")
+    has_cf = shutil.which("cloudflared") is not None
+    limit_mb = float(cfg.get("TG_LIMIT_MB") or 0)
+    limit_str = "Không giới hạn (auto-fallback)" if limit_mb <= 0 else f"{limit_mb:g} MB"
 
     tools_state = [
         f"• ffmpeg: {ffmpeg_diag_fn()}",
@@ -538,82 +576,20 @@ def build_phone_dashboard(cfg: Dict[str, Any], battery_fn: Callable[[], str],
         f"• QR (Tạo/Quét): {'✅' if has_segno() else '❌'} / {'✅' if has_zbar() else '❌'}",
         f"• Giọng đọc TTS: {'✅ edge-tts Neural' if has_edge_tts() else ('✅ gTTS' if has_gtts() else '✅ Google TTS')}",
         f"• Rclone Cloud: {('✅ ' + str(cfg.get('RCLONE_REMOTE'))) if (has_rclone() and cfg.get('RCLONE_REMOTE')) else ('⚪ Chưa gán (/setcloud)' if has_rclone() else '❌ Chưa cài')}",
-        f"• Termux:API: {'✅ Có' if shutil.which('termux-battery-status') else '❌ Chưa cài'}",
+        f"• cloudflared: {'✅ Có' if has_cf else '❌ Chưa cài'}",
+        f"• Giới hạn TG: {limit_str}",
     ]
 
     return (
-        "📱 TRẠM GIÁM SÁT ĐIỆN THOẠI & TOOLBOX v4\n\n"
-        f"🔋 Pin: {battery_fn()}\n"
-        f"🧠 RAM: {_get_ram_info()}\n"
-        f"💾 Bộ nhớ: {disk_str}\n"
-        f"🌐 Mạng / IP: {_get_local_ip_and_wifi()}\n"
-        f"⏱ Uptime máy: {_get_sys_uptime()}\n\n"
-        "🧰 Trạng thái đồ chơi tích hợp:\n"
-        + "\n".join(tools_state)
+        "<b>🖥 TRẠM GIÁM SÁT VPS LINUX &amp; TOOLBOX v5</b>\n"
+        f"⚙️ CPU / Load: {html.escape(get_cpu_load_info())}\n"
+        f"🧠 RAM / Swap: {html.escape(_get_ram_info())}\n"
+        f"💾 Ổ đĩa (/): {html.escape(disk_str)}\n"
+        f"🌐 IP VPS: {html.escape(get_vps_ip())}\n"
+        f"⏱ Uptime VPS: {html.escape(_get_sys_uptime())}\n\n"
+        "🧰 Trạng thái công cụ tích hợp:\n"
+        + "\n".join(html.escape(line) for line in tools_state)
     )
-
-
-def termux_get_clipboard() -> Tuple[bool, str]:
-    if not shutil.which("termux-clipboard-get"):
-        return False, "❌ Cần cài app Termux:API + chạy: pkg install -y termux-api"
-    try:
-        r = subprocess.run(["termux-clipboard-get"], capture_output=True, text=True, timeout=6)
-        if r.returncode != 0:
-            return False, f"❌ Lỗi đọc clipboard: {(r.stderr or '')[:150]}"
-        txt = r.stdout or ""
-        return (True, txt) if txt.strip() else (False, "ℹ️ Clipboard trên điện thoại đang trống.")
-    except Exception as e:
-        return False, f"❌ Lỗi Termux:API (kiểm tra quyền app Termux:API): {e}"
-
-
-def termux_set_clipboard(text: str) -> Tuple[bool, str]:
-    if not shutil.which("termux-clipboard-set"):
-        return False, "❌ Cần cài app Termux:API + chạy: pkg install -y termux-api"
-    try:
-        r = subprocess.run(["termux-clipboard-set"], input=text, capture_output=True, text=True, timeout=6)
-        return (True, "✅ Đã chép vào clipboard điện thoại!") if r.returncode == 0 else (False, "❌ Lỗi ghi clipboard.")
-    except Exception as e:
-        return False, f"❌ Lỗi Termux:API: {e}"
-
-
-def termux_speak_loud(text: str) -> Tuple[bool, str]:
-    if not shutil.which("termux-tts-speak"):
-        return False, "❌ Cần cài app Termux:API + chạy: pkg install -y termux-api"
-    try:
-        subprocess.Popen(["termux-tts-speak", "-l", "vi", text[:500]])
-        return True, "🔊 Đang phát giọng nói ra loa điện thoại!"
-    except Exception as e:
-        return False, f"❌ Lỗi phát loa: {e}"
-
-
-def termux_toggle_torch(state: str) -> Tuple[bool, str]:
-    if not shutil.which("termux-torch"):
-        return False, "❌ Cần cài app Termux:API + chạy: pkg install -y termux-api"
-    st = "on" if state.lower() not in ("off", "0", "tat", "tắt") else "off"
-    try:
-        r = subprocess.run(["termux-torch", st], capture_output=True, text=True, timeout=6)
-        if r.returncode == 0:
-            return True, f"🔦 Đã {'BẬT' if st == 'on' else 'TẮT'} đèn pin điện thoại."
-        return False, f"❌ Lỗi bật đèn pin: {(r.stderr or '')[:150]}"
-    except Exception as e:
-        return False, f"❌ Lỗi Termux:API: {e}"
-
-
-def termux_find_phone() -> Tuple[bool, str]:
-    if not shutil.which("termux-vibrate"):
-        return False, "❌ Cần cài app Termux:API + chạy: pkg install -y termux-api"
-    try:
-        def _ring():
-            for _ in range(3):
-                subprocess.run(["termux-vibrate", "-d", "1200", "-f"], capture_output=True, timeout=5)
-                time.sleep(0.4)
-            if shutil.which("termux-tts-speak"):
-                subprocess.run(["termux-tts-speak", "-l", "vi", "Điện thoại của bạn đang ở đây!"], capture_output=True, timeout=10)
-
-        threading.Thread(target=_ring, daemon=True).start()
-        return True, "📳 Đang rung máy 3 nhịp + phát tiếng gọi tìm điện thoại!"
-    except Exception as e:
-        return False, f"❌ Lỗi gọi máy: {e}"
 
 
 # ============================ HẸN GIỜ TẢI (/hen) ============================

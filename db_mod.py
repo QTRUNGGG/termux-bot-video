@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-db_mod.py — Tầng lưu trữ SQLite an toàn đa luồng cho Termux Super-Bot v5.
+db_mod.py — Tầng lưu trữ SQLite an toàn đa luồng cho VPS Super-Bot v5.
 Quản lý 10 bảng:
   history, schedules, expenses, notes, reminders,
   web_watches, channels, vault_files, jukebox, macros
