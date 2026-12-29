@@ -232,6 +232,8 @@ def save_config_access(cfg: Dict[str, Any]) -> None:
                 raw.update(loaded)
         except Exception:
             pass
+    for legacy_k in ("BATTERY_ALERT", "OTP_FORWARD", "SENTRY_MODE"):
+        raw.pop(legacy_k, None)
     if not raw.get("TELE_TOKEN") and cfg.get("TELE_TOKEN"):
         raw["TELE_TOKEN"] = cfg["TELE_TOKEN"]
     raw["ALLOWED_IDS"] = sorted(cfg["ALLOWED_IDS"])
@@ -614,7 +616,7 @@ class TelegramClient:
             "code 413",
         )):
             return True
-        return bool(re.search(r'"error_code"\s*:\s*413\b|\b413\b', low))
+        return bool(re.search(r'"error_code"\s*:\s*413\b|\bhttp[/\s:]*413\b|\bstatus[:\s]*413\b', low))
 
     def _post(self, method: str, json_data: Optional[dict] = None, data: Optional[dict] = None,
               files: Optional[dict] = None, timeout: int = 20) -> Optional[dict]:
@@ -1245,18 +1247,19 @@ class DownloadManager:
                 self._queue.task_done()
 
     def _save_to_device(self, job: DownloadJob, file_path: str, title: str = "",
-                        is_audio: bool = False, is_doc: bool = False) -> Optional[str]:
+                        is_audio: bool = False, is_doc: bool = False,
+                        send_new_msg: bool = False) -> Optional[str]:
         save_dir = studio_mod.categorize_save_folder(
             self.cfg["SAVE_DIR"], url=job.url, is_audio=is_audio, is_doc=is_doc
         )
         try:
             os.makedirs(save_dir, exist_ok=True)
         except OSError as e:
-            self._upd(
-                job,
-                f"<b>❌ Không tạo được thư mục:</b> {ui_mod.code(save_dir)}\n{ui_mod.esc(e)}",
-                reply_markup={"inline_keyboard": []},
-            )
+            err_html = f"<b>❌ Không tạo được thư mục:</b> {ui_mod.code(save_dir)}\n{ui_mod.esc(e)}"
+            if send_new_msg:
+                self.tg.send_text(job.chat_id, err_html)
+            else:
+                self._upd(job, err_html, reply_markup={"inline_keyboard": []})
             return None
         ext = os.path.splitext(file_path)[1] or ".mp4"
         base = sanitize_filename(title or os.path.splitext(os.path.basename(file_path))[0])
@@ -1265,11 +1268,11 @@ class DownloadManager:
             dest = os.path.join(save_dir, f"{base}_{int(time.time()) % 10000}{ext}")
         shutil.move(file_path, dest)
         sz = os.path.getsize(dest) / (1024 * 1024)
-        self._upd(
-            job,
-            f"<b>✅ Đã lưu trên VPS ({sz:.1f} MB)!</b>\n📂 {ui_mod.code(dest)}",
-            reply_markup={"inline_keyboard": []},
-        )
+        ok_html = f"<b>✅ Đã lưu trên VPS ({sz:.1f} MB)!</b>\n📂 {ui_mod.code(dest)}"
+        if send_new_msg:
+            self.tg.send_text(job.chat_id, ok_html)
+        else:
+            self._upd(job, ok_html, reply_markup={"inline_keyboard": []})
         return dest
 
     def _store_file_in_vault(self, job: DownloadJob, file_path: str, display_name: str) -> bool:
@@ -1351,16 +1354,17 @@ class DownloadManager:
             return True
 
         if keep_source:
-            self._upd(
-                job,
+            self.tg.send_text(
+                job.chat_id,
                 f"<b>⚠️ File {size_mb:.1f} MB vượt giới hạn Telegram</b> — đã giữ sẵn trên VPS:\n📂 {ui_mod.code(file_path)}",
-                reply_markup={"inline_keyboard": []},
             )
             if self.history and hist_mode:
                 self.history.add(job.chat_id, hist_mode, rec_url, title=disp_title, size_mb=size_mb)
             return True
 
-        dest = self._save_to_device(job, file_path, title=disp_title, is_audio=is_audio, is_doc=is_doc)
+        dest = self._save_to_device(
+            job, file_path, title=disp_title, is_audio=is_audio, is_doc=is_doc, send_new_msg=True
+        )
         if dest and self.history and hist_mode:
             self.history.add(job.chat_id, hist_mode, rec_url, title=disp_title, size_mb=os.path.getsize(dest) / (1024 * 1024))
         return bool(dest)

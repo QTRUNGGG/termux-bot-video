@@ -346,7 +346,7 @@ def _stream_multipart_upload(rfile, content_length: int, boundary: bytes, dest_d
         m_fn = re.search(r'filename="([^"]+)"', hdr_txt)
         out_f = None
         if m_fn:
-            safe_n = os.path.basename(m_fn.group(1))
+            safe_n = os.path.basename(m_fn.group(1).replace("\\", "/"))
             target = _safe_join(dest_dir, safe_n) if safe_n else None
             if target:
                 out_f = open(target, "wb")

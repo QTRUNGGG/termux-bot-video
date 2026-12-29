@@ -222,6 +222,20 @@ def _discover_systemd_services(systemd_dir: str = SYSTEMD_DIR) -> Tuple[List[Dic
     return services, managed_pids
 
 
+def _pid_in_systemd_units(pid: int, unit_names: set) -> bool:
+    if not unit_names:
+        return False
+    try:
+        with open(f"/proc/{pid}/cgroup", "r", encoding="utf-8", errors="ignore") as f:
+            cg = f.read()
+    except OSError:
+        return False
+    for unit in unit_names:
+        if f"/{unit}" in cg:
+            return True
+    return False
+
+
 def discover_python_bots(home_dir: Optional[str] = None,
                          root_dir: Optional[str] = None) -> List[Dict[str, Any]]:
     """
@@ -229,6 +243,7 @@ def discover_python_bots(home_dir: Optional[str] = None,
     Lưu bảng tra cứu nội bộ có lock để chống path traversal khi bật/tắt/xem log.
     """
     services, systemd_pids = _discover_systemd_services()
+    systemd_units = set(EXCLUDED_SERVICES) | {s["name"] for s in services}
     script_paths: Dict[str, Tuple[int, float]] = {}  # abs_path -> (pid, rss_mb)
     my_pid = os.getpid()
 
@@ -259,6 +274,8 @@ def discover_python_bots(home_dir: Optional[str] = None,
                 continue
             pid = int(p_str)
             if pid == my_pid or pid in systemd_pids:
+                continue
+            if _pid_in_systemd_units(pid, systemd_units):
                 continue
             abs_script = _extract_python_script_from_cmdline(pid)
             if not abs_script or _is_excluded_script(abs_script):
@@ -299,7 +316,15 @@ def discover_python_bots(home_dir: Optional[str] = None,
     with _BOT_REGISTRY_LOCK:
         _BOT_REGISTRY.clear()
         for item in combined:
-            _BOT_REGISTRY[item["name"]] = dict(item)
+            name = item["name"]
+            if len(f"botctl:restart:{name}".encode("utf-8")) <= 64:
+                cb_key = name
+            else:
+                cb_key = f"id_{hashlib.sha1(name.encode('utf-8')).hexdigest()[:10]}"
+            item["cb_key"] = cb_key
+            _BOT_REGISTRY[name] = dict(item)
+            if cb_key != name:
+                _BOT_REGISTRY[cb_key] = dict(item)
     return combined
 
 

@@ -698,6 +698,7 @@ def render_bots_panel(bots: List[Dict[str, Any]], locked: bool) -> Tuple[str, di
     rows = []
     for b in bots[:10]:
         name = b["name"]
+        cb_key = b.get("cb_key") or name
         ico = "⚙️" if b.get("kind") == "systemd" else "🐍"
         short_lbl = name[:14]
         if b["running"]:
@@ -705,16 +706,16 @@ def render_bots_panel(bots: List[Dict[str, Any]], locked: bool) -> Tuple[str, di
             ram_txt = f" • RAM {code(str(b['rss_mb']) + 'MB')}" if b.get("rss_mb") else ""
             lines.append(f"🟢 {ico} {bold(name)} — {pid_txt}{ram_txt}")
             rows.append([
-                {"text": f"📜 Log {short_lbl}", "callback_data": f"botctl:log:{name}"},
-                {"text": "🔄 Restart", "callback_data": f"botctl:restart:{name}"},
-                {"text": "⏹ Dừng", "callback_data": f"botctl:stop:{name}"},
+                {"text": f"📜 Log {short_lbl}", "callback_data": f"botctl:log:{cb_key}"},
+                {"text": "🔄 Restart", "callback_data": f"botctl:restart:{cb_key}"},
+                {"text": "⏹ Dừng", "callback_data": f"botctl:stop:{cb_key}"},
             ])
         else:
             state_lbl = esc(b.get("state") or "Đã dừng")
             lines.append(f"⚪ {ico} {bold(name)} — {state_lbl}")
             rows.append([
-                {"text": f"📜 Log {short_lbl}", "callback_data": f"botctl:log:{name}"},
-                {"text": f"▶️ Bật {short_lbl}", "callback_data": f"botctl:start:{name}"},
+                {"text": f"📜 Log {short_lbl}", "callback_data": f"botctl:log:{cb_key}"},
+                {"text": f"▶️ Bật {short_lbl}", "callback_data": f"botctl:start:{cb_key}"},
             ])
     rows.append([
         {"text": "🔄 Làm mới", "callback_data": "ui:bots"},

@@ -15,6 +15,7 @@ MemoryMax=420M
 OOMScoreAdjust=200
 Environment=TZ=Asia/Ho_Chi_Minh
 Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/root/bot-video/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 [Install]
 WantedBy=multi-user.target
