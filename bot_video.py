@@ -27,6 +27,10 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+_PY_BIN_DIR = os.path.dirname(os.path.abspath(sys.executable))
+if _PY_BIN_DIR and _PY_BIN_DIR not in os.environ.get("PATH", "").split(os.pathsep):
+    os.environ["PATH"] = _PY_BIN_DIR + os.pathsep + os.environ.get("PATH", "")
+
 import requests
 
 import ai_mod
@@ -3358,12 +3362,12 @@ def main() -> None:
                     txt, kb = ui_mod.render_utils_hub(cfg["CITY"])
                     tg.send_text(chat_id, txt, reply_markup=kb)
                     continue
-                if text == ui_mod.BTN_FILES:
+                if text in (ui_mod.BTN_FILES, "📂 File & Web LAN"):
                     awaiting_input.pop(chat_id, None)
                     txt, kb = ui_mod.render_files_lan_hub(cfg["SAVE_DIR"], web_srv.active_url())
                     tg.send_text(chat_id, txt, reply_markup=kb)
                     continue
-                if text == ui_mod.BTN_PHONE:
+                if text in (ui_mod.BTN_PHONE, "📱 Điều khiển máy"):
                     awaiting_input.pop(chat_id, None)
                     dash_h = tools_mod.build_vps_dashboard(cfg, get_ffmpeg_diag)
                     txt, kb = ui_mod.render_vps_control_hub(dash_h, bool(cfg["ALLOWED_IDS"]))
