@@ -159,11 +159,11 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
             + quote([
                 "• Dán link bất kỳ (YT, TikTok, FB, IG, X, Spotify) → thẻ Preview 2 tab",
                 f"• {code('/tai')} • {code('/v720')} • {code('/v480')} • {code('/small')} • {code('/mp3')}",
-                f"• {code('/spotify &lt;link&gt;')} — tải MP3 kèm bìa gốc",
-                f"• {code('/aria &lt;link/magnet&gt;')} — kéo file 16 luồng",
-                f"• {code('/tim &lt;từ khóa&gt;')} • {code('/nhac &lt;tên bài&gt;')}",
+                f"• {code('/spotify <link>')} — tải MP3 kèm bìa gốc",
+                f"• {code('/aria <link/magnet>')} — kéo file 16 luồng",
+                f"• {code('/tim <từ khóa>')} • {code('/nhac <tên bài>')}",
                 f"• {code('/cat 0:15 0:45 link')} • {code('/gif link')} • {code('/sub link')}",
-                f"• {code('/jukebox')} • {code('/lyrics &lt;tên&gt;')} • {code('/mixtape')}",
+                f"• {code('/jukebox')} • {code('/lyrics <tên>')} • {code('/mixtape')}",
                 f"• {code('/vault')} — kho lưu trữ Telegram vô hạn (cắt 45MB + SHA-256)",
             ])
         )
@@ -186,7 +186,7 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
                 f"• Video: {code('/tomp3')} {code('/nen')} {code('/togif')} {code('/speed 1.5')} {code('/xoay 90')} {code('/mute')}",
                 f"• Tài liệu: Podcast MP3 • Tách .txt • Nén/Tách PDF • Dịch • {code('/sticker')}",
                 f"• OCR &amp; QR: {code('/ocr')} • {code('/qr')} • {code('/quetqr')} • {code('/tts')} • {code('/voice')}",
-                f"• AI ({ai_lbl}): {code('/ai &lt;câu&gt;')} • {code('/tomtat')} • {code('/transcribe')} • {code('/setai')}",
+                f"• AI ({ai_lbl}): {code('/ai <câu>')} • {code('/tomtat')} • {code('/transcribe')} • {code('/setai')}",
             ])
         )
         action_rows = [
@@ -205,10 +205,10 @@ def render_dashboard(tab: str, ctx: Dict[str, Any]) -> Tuple[str, dict]:
             + quote([
                 "• Nhắn tự nhiên: <b>35k cafe</b>, <b>-120k xăng</b>, <b>+2tr lương</b> → tự ghi sổ!",
                 f"• Chi tiêu: {code('/chi')} • {code('/thu')} • {code('/thongke')}",
-                f"• Ghi chú &amp; Nhắc: {code('/note &lt;chữ&gt;')} • {code('/notes')} • {code('/nhacviec 30m ...')}",
+                f"• Ghi chú &amp; Nhắc: {code('/note <chữ>')} • {code('/notes')} • {code('/nhacviec 30m ...')}",
                 f"• Thông tin ({city}): {code('/thoitiet')} • {code('/setcity')} • {code('/tygia')}",
                 f"• Dịch &amp; Tool: {code('/dich en|vi ...')} • {code('/wifi')} • {code('/rutgon')} • {code('/pass')}",
-                f"• Theo dõi: {code('/watch &lt;url&gt;')} • {code('/subkenh &lt;yt/rss&gt;')} • {code('/hen 02:00 link')}",
+                f"• Theo dõi: {code('/watch <url>')} • {code('/subkenh <yt/rss>')} • {code('/hen 02:00 link')}",
             ])
         )
         action_rows = [

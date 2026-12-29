@@ -36,11 +36,11 @@ else
   echo "✅ VPS đã có swap đang hoạt động."
 fi
 
-echo "=== [2/6] Cài đặt gói hệ thống Debian 12 & cloudflared ==="
+echo "=== [2/6] Cài đặt gói hệ thống Debian 12, cloudflared & Deno ==="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y --no-install-recommends \
-  git curl python3 python3-venv python3-pip \
+  git curl unzip python3 python3-venv python3-pip \
   ffmpeg aria2 tesseract-ocr tesseract-ocr-vie \
   zbar-tools poppler-utils rclone ca-certificates
 
@@ -65,6 +65,31 @@ if ! command -v cloudflared >/dev/null 2>&1; then
   fi
 else
   echo "✅ cloudflared đã được cài sẵn."
+fi
+
+if ! command -v deno >/dev/null 2>&1; then
+  ARCH="$(dpkg --print-architecture)"
+  case "${ARCH}" in
+    amd64) DENO_ZIP="deno-x86_64-unknown-linux-gnu.zip" ;;
+    arm64) DENO_ZIP="deno-aarch64-unknown-linux-gnu.zip" ;;
+    *) DENO_ZIP="" ;;
+  esac
+  if [[ -n "${DENO_ZIP}" ]]; then
+    echo "→ Đang tải Deno (${DENO_ZIP})..."
+    TMP_DENO="$(mktemp -d)"
+    if curl -fsSL "https://github.com/denoland/deno/releases/latest/download/${DENO_ZIP}" -o "${TMP_DENO}/deno.zip" \
+      && unzip -qo "${TMP_DENO}/deno.zip" deno -d "${TMP_DENO}" \
+      && install -m 755 "${TMP_DENO}/deno" /usr/local/bin/deno; then
+      echo "✅ Đã cài Deno tại /usr/local/bin/deno ($(/usr/local/bin/deno --version | head -n1))."
+    else
+      echo "⚠️ Không tải/cài được Deno — yt-dlp có thể gặp HTTP 403 khi tải YouTube."
+    fi
+    rm -rf "${TMP_DENO}"
+  else
+    echo "⚠️ Kiến trúc ${ARCH} chưa tự động ánh xạ Deno — bỏ qua."
+  fi
+else
+  echo "✅ Deno đã được cài sẵn ($(deno --version | head -n1))."
 fi
 
 echo "=== [3/6] Clone / cập nhật mã nguồn tại ${APP_DIR} ==="

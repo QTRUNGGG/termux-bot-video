@@ -123,6 +123,18 @@ def has_rclone() -> bool:
     return _cmd_works(["rclone", "version"])
 
 
+def has_deno() -> bool:
+    return shutil.which("deno") is not None
+
+
+def get_js_runtime_label() -> str:
+    if shutil.which("deno") is not None:
+        return "✅ Deno"
+    if shutil.which("node") is not None:
+        return "✅ Node.js"
+    return "❌ Thiếu Deno (YouTube dễ 403)"
+
+
 # ============================ TURBO & ARIA2 ============================
 
 def build_turbo_ytdlp_args(cfg: Dict[str, Any]) -> List[str]:
@@ -570,6 +582,7 @@ def build_vps_dashboard(cfg: Dict[str, Any], ffmpeg_diag_fn: Callable[[], str]) 
 
     tools_state = [
         f"• ffmpeg: {ffmpeg_diag_fn()}",
+        f"• JS Runtime (YouTube): {get_js_runtime_label()}",
         f"• aria2c (16 luồng): {'✅ Bật' if (has_aria2() and cfg.get('USE_ARIA2', True)) else ('⏸ Đang tắt (/turbo)' if has_aria2() else '❌ Chưa cài')}",
         f"• SponsorBlock: {'✅ Bật' if cfg.get('SPONSORBLOCK', False) else '⏸ Tắt (/sponsor)'}",
         f"• Tesseract OCR: {'✅ Có' if has_tesseract() else '❌ Chưa cài'}",

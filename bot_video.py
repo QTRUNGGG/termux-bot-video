@@ -28,6 +28,9 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 _PY_BIN_DIR = os.path.dirname(os.path.abspath(sys.executable))
+_DENO_BIN_DIR = os.path.expanduser("~/.deno/bin")
+if os.path.isdir(_DENO_BIN_DIR) and _DENO_BIN_DIR not in os.environ.get("PATH", "").split(os.pathsep):
+    os.environ["PATH"] = _DENO_BIN_DIR + os.pathsep + os.environ.get("PATH", "")
 if _PY_BIN_DIR and _PY_BIN_DIR not in os.environ.get("PATH", "").split(os.pathsep):
     os.environ["PATH"] = _PY_BIN_DIR + os.pathsep + os.environ.get("PATH", "")
 
@@ -1103,6 +1106,82 @@ class DownloadJob:
                 pass
 
 
+_YTDLP_JS_FLAG_OK: Optional[bool] = None
+
+
+def is_youtube_target(target: str) -> bool:
+    low = (target or "").strip().lower()
+    return low.startswith("ytsearch") or ("youtube.com" in low) or ("youtu.be" in low)
+
+
+def _ytdlp_supports_js_runtimes() -> bool:
+    global _YTDLP_JS_FLAG_OK
+    if _YTDLP_JS_FLAG_OK is not None:
+        return _YTDLP_JS_FLAG_OK
+    try:
+        r = subprocess.run(["yt-dlp", "--help"], capture_output=True, text=True, timeout=10)
+        _YTDLP_JS_FLAG_OK = "--js-runtimes" in ((r.stdout or "") + (r.stderr or ""))
+    except Exception:
+        _YTDLP_JS_FLAG_OK = False
+    return _YTDLP_JS_FLAG_OK
+
+
+def build_ytdlp_runtime_args() -> List[str]:
+    args = ["--force-ipv4"]
+    if shutil.which("deno") is None and shutil.which("node") is not None and _ytdlp_supports_js_runtimes():
+        args.extend(["--js-runtimes", "node"])
+    return args
+
+
+def should_retry_yt_403(cmd: List[str], logs: List[str]) -> bool:
+    if not cmd or "--extractor-args" in cmd:
+        return False
+    if not is_youtube_target(cmd[-1]):
+        return False
+    joined = "\n".join(logs).lower()
+    return any(
+        marker in joined
+        for marker in ("http error 403", "403: forbidden", "forbidden", "unable to download video data", "sabr")
+    )
+
+
+def build_yt_403_retry_cmd(cmd: List[str]) -> List[str]:
+    has_cookies = "--cookies" in cmd
+    clients = "tv,web_safari" if has_cookies else "android_vr,tv,web_safari"
+    return [
+        cmd[0],
+        "--rm-cache-dir",
+        "--no-continue",
+        "--extractor-args",
+        f"youtube:player_client={clients}",
+        *cmd[1:],
+    ]
+
+
+def build_ytdlp_error_hint(url: str, err_text: str, has_cookies: bool) -> str:
+    low = (err_text or "").lower()
+    if is_photo_hint_url(url) or "no video" in low:
+        return "\n💡 Có vẻ là bài ảnh/slideshow — thử bấm <b>🖼 Ảnh/Slide</b>!"
+    if is_youtube_target(url) and any(
+        m in low for m in ("403", "forbidden", "sign in", "bot", "sabr", "js challenge", "n challenge")
+    ):
+        if not shutil.which("deno") and not shutil.which("node"):
+            return (
+                "\n💡 VPS đang thiếu <code>deno</code> (JS runtime cho YouTube). "
+                "Hãy chạy lại <code>install_vps.sh</code> để cài Deno + <code>yt-dlp[default]</code>!"
+            )
+        if not has_cookies:
+            return (
+                "\n💡 IP VPS có thể bị YouTube chặn/403 — hãy gửi trực tiếp file "
+                "<code>cookies.txt</code> vào chat này để bot dùng cookie YouTube, hoặc chạy <code>/update</code>."
+            )
+        return (
+            "\n💡 Cookie YouTube có thể đã hết hạn hoặc IP VPS bị chặn — hãy xuất lại "
+            "<code>cookies.txt</code> mới rồi gửi vào chat, hoặc chạy <code>/update</code>."
+        )
+    return ""
+
+
 class DownloadManager:
     def __init__(self, cfg: Dict[str, Any], tg: TelegramClient,
                  history: Optional[HistoryStore] = None,
@@ -1490,7 +1569,7 @@ class DownloadManager:
             return False
         return True
 
-    def _run_ytdlp_with_progress(self, job: DownloadJob, cmd: List[str], header: str) -> Tuple[int, List[str], List[str]]:
+    def _exec_ytdlp_once(self, job: DownloadJob, cmd: List[str], header: str) -> Tuple[int, List[str], List[str]]:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
         job.set_proc(proc)
         logs, fps = [], []
@@ -1535,6 +1614,21 @@ class DownloadManager:
             return -1, fps, logs
         return proc.wait(), fps, logs
 
+    def _run_ytdlp_with_progress(self, job: DownloadJob, cmd: List[str], header: str) -> Tuple[int, List[str], List[str]]:
+        rc, fps, logs = self._exec_ytdlp_once(job, cmd, header)
+        if rc not in (0, -1, -2) and not job.cancelled and should_retry_yt_403(cmd, logs):
+            self._upd(
+                job,
+                f"<b>{ui_mod.esc(header)}</b>\n🔄 Gặp lỗi 403 YouTube — đang thử lại bằng client dự phòng...",
+                reply_markup=self._cancel_markup(job.job_id),
+            )
+            retry_cmd = build_yt_403_retry_cmd(cmd)
+            rc2, fps2, logs2 = self._exec_ytdlp_once(job, retry_cmd, header)
+            if rc2 == 0 or job.cancelled or rc2 in (-1, -2):
+                return rc2, fps2, logs2
+            return rc2, fps2, (logs2 if any("ERROR:" in l for l in logs2) else (logs + logs2))
+        return rc, fps, logs
+
     def _run_single_media_job(self, job: DownloadJob) -> None:
         job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
         os.makedirs(job_dir, exist_ok=True)
@@ -1556,7 +1650,7 @@ class DownloadManager:
                 "--write-info-json", "--write-thumbnail",
                 "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                 "--print", "after_move:FILE|%(filepath)s",
-                *self._cookies_args(), *self._ffmpeg_args(), *turbo, *extra_post, *fmt_args,
+                *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *turbo, *extra_post, *fmt_args,
                 "-o", os.path.join(job_dir, "%(id)s.%(ext)s"), job.url,
             ]
             self._upd(job, f"<b>{ui_mod.esc(hdr)}</b>...", reply_markup=self._cancel_markup(job.job_id))
@@ -1569,7 +1663,7 @@ class DownloadManager:
             if rc != 0:
                 errs = [l for l in logs if "ERROR:" in l] or logs[-2:]
                 em = "\n".join(errs)[-350:]
-                hint = "\n💡 Có vẻ là bài ảnh/slideshow — thử bấm <b>🖼 Ảnh/Slide</b>!" if (is_photo_hint_url(job.url) or "no video" in em.lower()) else ""
+                hint = build_ytdlp_error_hint(job.url, em, bool(self._cookies_args()))
                 self._upd(job, f"<b>❌ Tải thất bại:</b>\n{ui_mod.code(em)}{hint}", reply_markup={"inline_keyboard": []})
                 return
             fp = fps[-1] if fps else None
@@ -1590,7 +1684,7 @@ class DownloadManager:
         max_items = self.cfg["MAX_PLAYLIST_ITEMS"]
         is_audio = (job.mode == "pl_mp3")
         self._upd(job, f"<b>📋 Đang đọc Playlist (tối đa {max_items} mục)...</b>", reply_markup=self._cancel_markup(job.job_id))
-        r = subprocess.run(["yt-dlp", "--flat-playlist", "--dump-single-json", "--playlist-end", str(max_items), *self._cookies_args(), job.url], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["yt-dlp", "--flat-playlist", "--dump-single-json", "--playlist-end", str(max_items), *build_ytdlp_runtime_args(), *self._cookies_args(), job.url], capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             self._upd(job, f"<b>❌ Lỗi đọc playlist:</b>\n{ui_mod.code((r.stderr or r.stdout)[-250:])}", reply_markup={"inline_keyboard": []})
             return
@@ -1619,7 +1713,7 @@ class DownloadManager:
                     "--write-info-json", "--write-thumbnail",
                     "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                     "--print", "after_move:FILE|%(filepath)s",
-                    *self._cookies_args(), *self._ffmpeg_args(), *tools_mod.build_turbo_ytdlp_args(self.cfg), *fmt_args,
+                    *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *tools_mod.build_turbo_ytdlp_args(self.cfg), *fmt_args,
                     "-o", os.path.join(item_dir, "%(id)s.%(ext)s"), u,
                 ]
                 rc, fps, _ = self._run_ytdlp_with_progress(job, cmd, hdr)
@@ -1693,13 +1787,15 @@ class DownloadManager:
                 "--write-info-json", "--write-thumbnail", "--download-sections", sec, "--force-keyframes-at-cuts",
                 "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                 "--print", "after_move:FILE|%(filepath)s",
-                *self._cookies_args(), *self._ffmpeg_args(), *fmt_args,
+                *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *fmt_args,
                 "-o", os.path.join(job_dir, "%(id)s_clip.%(ext)s"), job.url,
             ]
             rc, fps, logs = self._run_ytdlp_with_progress(job, cmd, f"✂️ Cắt {format_duration(st)} → {format_duration(en)}")
             if job.cancelled or rc != 0 or not fps:
                 if not job.cancelled:
-                    self._upd(job, f"<b>❌ Cắt video thất bại:</b>\n{ui_mod.code(chr(10).join(logs[-2:])[-300:])}", reply_markup={"inline_keyboard": []})
+                    em = chr(10).join(logs[-2:])[-300:]
+                    hint = build_ytdlp_error_hint(job.url, em, bool(self._cookies_args()))
+                    self._upd(job, f"<b>❌ Cắt video thất bại:</b>\n{ui_mod.code(em)}{hint}", reply_markup={"inline_keyboard": []})
                 return
             if self._deliver_file(job, job_dir, fps[-1], is_audio=False, save_only=False, prefix=f"✂️ {format_duration(st)} → {format_duration(en)}"):
                 self.tg.delete_message(job.chat_id, job.msg_id)
@@ -1721,7 +1817,7 @@ class DownloadManager:
                 "-f", "bv*[height<=480][ext=mp4]/b[height<=480]/b[ext=mp4]/b",
                 "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                 "--print", "after_move:FILE|%(filepath)s",
-                *self._cookies_args(), *self._ffmpeg_args(),
+                *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(),
                 "-o", os.path.join(job_dir, "%(id)s_src.%(ext)s"), job.url,
             ]
             rc, fps, _ = self._run_ytdlp_with_progress(job, cmd, f"🎞 Tạo GIF {format_duration(st)}→{format_duration(en)}")
@@ -1752,7 +1848,7 @@ class DownloadManager:
             cmd = [
                 "yt-dlp", "--no-playlist", "--skip-download", "--no-warnings",
                 "--write-subs", "--write-auto-subs", "--sub-langs", "vi,vi-orig,en,en-orig",
-                *self._cookies_args(), *self._ffmpeg_args(),
+                *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(),
                 "-o", os.path.join(job_dir, "%(title).45s.%(ext)s"), job.url,
             ]
             if has_working_ffmpeg():
@@ -1778,7 +1874,7 @@ class DownloadManager:
         job_dir = os.path.join(self.cfg["TMP_DIR_ABS"], f"job_{job.job_id}")
         os.makedirs(job_dir, exist_ok=True)
         try:
-            cmd = ["yt-dlp", "--no-playlist", "--skip-download", "--no-warnings", "--write-thumbnail", "--write-info-json", *self._cookies_args(), *self._ffmpeg_args(), "-o", os.path.join(job_dir, "cover.%(ext)s"), job.url]
+            cmd = ["yt-dlp", "--no-playlist", "--skip-download", "--no-warnings", "--write-thumbnail", "--write-info-json", *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), "-o", os.path.join(job_dir, "cover.%(ext)s"), job.url]
             if has_working_ffmpeg():
                 cmd.extend(["--convert-thumbnails", "jpg"])
             subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -1808,7 +1904,7 @@ class DownloadManager:
                 "yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--write-info-json",
                 "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                 "--print", "after_move:FILE|%(filepath)s",
-                *self._cookies_args(), *self._ffmpeg_args(), *fmt_args,
+                *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *fmt_args,
                 "-o", os.path.join(job_dir, "sp_raw.%(ext)s"), f"ytsearch1:{sp['query']}",
             ]
             rc, fps, _ = self._run_ytdlp_with_progress(job, cmd, f"🟢 Spotify: {disp[:40]}")
@@ -1918,7 +2014,7 @@ class DownloadManager:
                 "yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--write-info-json",
                 "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                 "--print", "after_move:FILE|%(filepath)s",
-                *self._cookies_args(), *self._ffmpeg_args(), *tools_mod.build_turbo_ytdlp_args(self.cfg), *fmt_args,
+                *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *tools_mod.build_turbo_ytdlp_args(self.cfg), *fmt_args,
                 "-o", os.path.join(job_dir, "%(title).60s.%(ext)s"), job.url,
             ]
             rc, fps, _ = self._run_ytdlp_with_progress(job, cmd, "♾️ Tải để cất Vault")
@@ -1995,7 +2091,7 @@ class DownloadManager:
                     "-f", "ba[ext=m4a]/ba/b",
                     "--progress-template", "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
                     "--print", "after_move:FILE|%(filepath)s",
-                    *self._cookies_args(), *self._ffmpeg_args(),
+                    *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(),
                     "-o", os.path.join(job_dir, "fx_src.%(ext)s"), dl_url,
                 ]
                 rc, fps, _ = self._run_ytdlp_with_progress(job, cmd, f"⏳ {fx_label}")
@@ -2261,7 +2357,7 @@ class DownloadManager:
         os.makedirs(job_dir, exist_ok=True)
         try:
             self._upd(job, "<b>🤖 Đang lấy phụ đề video để tóm tắt...</b>", reply_markup=self._cancel_markup(job.job_id))
-            cmd = ["yt-dlp", "--no-playlist", "--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json", "--sub-langs", "vi,vi-orig,en,en-orig", *self._cookies_args(), "-o", os.path.join(job_dir, "vid.%(ext)s"), job.url]
+            cmd = ["yt-dlp", "--no-playlist", "--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json", "--sub-langs", "vi,vi-orig,en,en-orig", *build_ytdlp_runtime_args(), *self._cookies_args(), "-o", os.path.join(job_dir, "vid.%(ext)s"), job.url]
             subprocess.run(cmd, capture_output=True, text=True, timeout=90)
             subs = sorted(os.path.join(job_dir, f) for f in os.listdir(job_dir) if f.lower().endswith((".srt", ".vtt")))
             meta = read_ytdlp_metadata(job_dir, os.path.join(job_dir, "vid.mp4"))
@@ -2317,7 +2413,7 @@ class DownloadManager:
                 self._upd(job, f"<b>🎧 Đang tải bài {idx}/{len(tracks)}:</b> {ui_mod.esc(tr['title'][:35])}", reply_markup=self._cancel_markup(job.job_id))
                 out_t = os.path.join(job_dir, f"jk_{idx}.%(ext)s")
                 _, fmt_args = build_ytdlp_format("mp3")
-                r = subprocess.run(["yt-dlp", "--no-playlist", "--no-warnings", *self._cookies_args(), *self._ffmpeg_args(), *fmt_args, "-o", out_t, "--print", "after_move:filepath", tr["source_url"]], capture_output=True, text=True, timeout=180)
+                r = subprocess.run(["yt-dlp", "--no-playlist", "--no-warnings", *build_ytdlp_runtime_args(), *self._cookies_args(), *self._ffmpeg_args(), *fmt_args, "-o", out_t, "--print", "after_move:filepath", tr["source_url"]], capture_output=True, text=True, timeout=180)
                 fp = (r.stdout or "").strip().splitlines()[-1] if r.returncode == 0 and (r.stdout or "").strip() else ""
                 if fp and os.path.exists(fp):
                     paths.append(fp)
@@ -2432,7 +2528,7 @@ def fetch_link_preview_meta(cfg: Dict[str, Any], url: str) -> Optional[Dict[str,
     if tools_mod.is_spotify_track_url(url):
         sp = tools_mod.resolve_spotify_track(url)
         return {"title": sp["title"], "artist": sp["artist"], "thumbnail": sp.get("cover_url")} if sp else None
-    cmd = ["yt-dlp", "--no-playlist", "--dump-single-json", "--no-warnings", "--skip-download"]
+    cmd = ["yt-dlp", "--no-playlist", "--dump-single-json", "--no-warnings", "--skip-download", *build_ytdlp_runtime_args()]
     cp = cfg["COOKIES_ABS"]
     if os.path.exists(cp) and os.path.getsize(cp) > 0:
         cmd.extend(["--cookies", cp])
@@ -2601,7 +2697,7 @@ def run_update_tools(tg: TelegramClient, chat_id: int) -> None:
         cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-U", "-r", req_path]
         pkg_label = "requirements.txt"
     else:
-        cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-U", "yt-dlp", "gallery-dl", "gtts", "segno", "pypdf", "python-docx"]
+        cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-U", "yt-dlp[default]", "gallery-dl", "gtts", "segno", "pypdf", "python-docx"]
         pkg_label = "gallery-dl, gtts, segno, pypdf, python-docx"
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     new_v = get_tool_version(["yt-dlp", "--version"]) or "?"
@@ -2784,7 +2880,7 @@ def main() -> None:
 
     def run_yt_search(chat_id: int, query: str) -> None:
         mid = tg.send_text(chat_id, f"<b>🔍 Đang tìm YouTube:</b> {ui_mod.esc(query)}...")
-        cmd = ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings", f"ytsearch5:{query}"]
+        cmd = ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings", *build_ytdlp_runtime_args(), f"ytsearch5:{query}"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
         if r.returncode != 0:
             tg.edit_text(chat_id, mid, "<b>❌ Tìm kiếm thất bại.</b>")
